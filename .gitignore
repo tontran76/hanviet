@@ -1,0 +1,12 @@
+# Xcode
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+
+# Vendored binary dependencies (re-fetch with scripts/fetch_ncnn.sh)
+third_party/
+
+# CMake (optional native-lib build)
+build/
+cmake-build-*/

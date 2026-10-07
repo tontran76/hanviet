@@ -1,0 +1,204 @@
+# hanviet — iOS build configuration (NCNN + native C pipeline)
+
+Offline real-time handwritten Chinese recognition for iOS, ported from
+`Ismantic/Handwritten`. This document is **Deliverable 3**: the exact Xcode
+(and optional CMake) configuration needed to link `ncnn.xcframework`, compile
+the repo's shared `preprocess.c`, and embed the model bundle assets.
+
+## 1. Layout
+
+**Minimum OS: iOS 26.0** (`IPHONEOS_DEPLOYMENT_TARGET = 26.0` in both target
+configs; `SUPPORTED_PLATFORMS = iphoneos iphonesimulator`). The vendored
+`ncnn`/`openmp` xcframework binaries declare `minos 13.0`, so they impose no
+additional floor. No iOS 27-only APIs are used — the project builds clean for
+the 26.0 floor (the compiler emits no availability diagnostics).
+
+```
+hanviet/
+├── hanviet/                        # PBXFileSystemSynchronizedRootGroup
+│   ├── hanviet-Bridging-Header.h   # Deliverable 1: Swift <-> ObjC(++) bridge
+│   ├── ContentView.swift           # Layer 1: UI + async pipeline
+│   ├── DrawingCanvas.swift         # Layer 1: canvas + debounce + rasterizer
+│   ├── Native/
+│   │   ├── preprocess.c/.h         # VERBATIM copy of src/cpp/ (zero drift)
+│   │   ├── HandwrittenEngine.hpp/.cpp   # Layer 3: NCNN runner
+│   │   └── HandwrittenEngineWrapper.h/.mm  # Layer 2: ObjC++ facade
+│   └── Model/                      # copied into app bundle (Resources phase)
+│       ├── model.ncnn.param  (7.6 KB,  in0 -> out0, 3755 logits)
+│       ├── model.ncnn.bin    (4.1 MB, INT8)
+│       └── charset.json      (3,755 characters)
+├── third_party/                    # NOT in the synced group (vendored, gitignored)
+│   ├── ncnn.xcframework            # ncnn-20260526-apple.zip (CPU-only)
+│   └── openmp.xcframework          # required: ncnn references omp_* symbols
+├── scripts/fetch_ncnn.sh           # downloads/unzips both xcframeworks
+├── scripts/native_smoke.sh         # host-side end-to-end model test
+└── tests/engine_smoke.cpp
+```
+
+## 2. Deliverable 1 — Bridging header rules
+
+`hanviet/hanviet-Bridging-Header.h` imports **only** the plain ObjC header:
+
+```objc
+#import "Native/HandwrittenEngineWrapper.h"
+```
+
+Build setting (target *hanviet*, **both** Debug and Release):
+
+```
+SWIFT_OBJC_BRIDGING_HEADER = hanviet/hanviet-Bridging-Header.h;
+```
+
+Rules:
+1. Never import C++/STL into the bridging header — Swift cannot parse it.
+   All C++ (`HandwrittenEngine`, `ncnn::Net`, `std::vector`) stays inside
+   `HandwrittenEngineWrapper.mm`.
+2. Paths are relative to the header's own directory (`hanviet/`).
+3. `.mm`, `.cpp`, `.c`, `.swift` added anywhere under `hanviet/` are compiled
+   automatically (synchronized folder) — no PBXBuildFile bookkeeping needed.
+
+## 3. Xcode configuration breakdown
+
+### 3.1 Fetch dependencies
+
+```bash
+scripts/fetch_ncnn.sh     # -> third_party/ncnn.xcframework + openmp.xcframework
+```
+
+### 3.2 Link the xcframeworks (Frameworks build phase)
+
+| Object | Value |
+|---|---|
+| `PBXFileReference` | `path = third_party/ncnn.xcframework; sourceTree = SOURCE_ROOT; lastKnownFileType = wrapper.xcframework` (same for `openmp.xcframework`) |
+| `PBXFrameworksBuildPhase` (6813823C) | both file refs as `PBXBuildFile` |
+
+Xcode resolves the correct slice per destination automatically
+(`ios-arm64` device / `ios-arm64_x86_64-simulator` / `macos-*` / `xros-*`) and
+passes `-F <slice dir>` + `-framework ncnn` for you.
+
+### 3.3 Header search paths (must be SDK-conditional)
+
+ncnn ships headers as `ncnn.framework/Headers/ncnn/*.h`, so plain `-F` framework
+lookup does **not** find `<ncnn/net.h>`; an `-I` path is required. Also
+`platform.h` differs per slice (ARM NEON flags on device vs AVX flags on
+simulator/macOS), so the path must switch per SDK:
+
+```
+HEADER_SEARCH_PATHS = ("$(inherited)",
+    "$(SRCROOT)/third_party/ncnn.xcframework/ios-arm64/ncnn.framework/Headers");
+HEADER_SEARCH_PATHS[sdk=iphonesimulator*] = ("$(inherited)",
+    "$(SRCROOT)/third_party/ncnn.xcframework/ios-arm64_x86_64-simulator/ncnn.framework/Headers");
+HEADER_SEARCH_PATHS[sdk=macosx*]           = ("$(inherited)",
+    "$(SRCROOT)/third_party/ncnn.xcframework/macos-arm64_x86_64/ncnn.framework/Headers");
+HEADER_SEARCH_PATHS[sdk=xros*]             = ("$(inherited)",
+    "$(SRCROOT)/third_party/ncnn.xcframework/xros-arm64/ncnn.framework/Headers");
+HEADER_SEARCH_PATHS[sdk=xrsimulator*]      = ("$(inherited)",
+    "$(SRCROOT)/third_party/ncnn.xcframework/xros-arm64_x86_64-simulator/ncnn.framework/Headers");
+```
+
+### 3.4 Other flags
+
+```
+OTHER_LDFLAGS          = ("$(inherited)", "-lc++");          # C++ runtime for .mm/.cpp
+OTHER_CFLAGS           = ("$(inherited)", "-Wno-quoted-include-in-framework-header");
+OTHER_CPLUSPLUSFLAGS   = ("$(inherited)", "-Wno-quoted-include-in-framework-header");
+CLANG_CXX_LANGUAGE_STANDARD = gnu++20;                        # project-level
+```
+
+`openmp.xcframework` must be linked too: `nm -u libncnn.a | grep omp_` shows
+undefined `_omp_get_thread_num` etc. (ncnn is built with `NCNN_OPENMP=ON`).
+
+### 3.5 Model assets (bundle embedding)
+
+`hanviet/Model/*` lives inside the synchronized root group, so Xcode's
+Resources build phase copies them into the app bundle root — no manual phase
+entry. Verify after a build:
+
+```bash
+ls "$BUILT_PRODUCTS_DIR/hanviet.app" | grep -E 'param|bin|json'
+# charset.json  model.ncnn.bin  model.ncnn.param
+```
+
+At runtime they are resolved with `Bundle.main.path(forResource:ofType:)`
+(see `RecognitionModel.init`).
+
+## 4. Optional CMake equivalent
+
+CMake is only needed if you build the native core as a separate static library
+(mirrors `android/app/src/main/jni/CMakeLists.txt`):
+
+```cmake
+cmake_minimum_required(VERSION 3.22)
+project(hccr_ios LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+
+# 1) ncnn: either a vendored source build ...
+add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/ncnn ncnn_build)
+# ... or the prebuilt xcframework:
+#   target_link_libraries(hccr_core PRIVATE "${NCNN_XCFRAMEWORK}")
+
+# 2) shared C preprocessing + C++ runner (exactly the iOS app sources)
+add_library(hccr_core STATIC
+    ${CMAKE_SOURCE_DIR}/hanviet/Native/preprocess.c
+    ${CMAKE_SOURCE_DIR}/hanviet/Native/HandwrittenEngine.cpp)
+target_include_directories(hccr_core PUBLIC ${CMAKE_SOURCE_DIR}/hanviet/Native)
+target_link_libraries(hccr_core PUBLIC ncnn)
+```
+
+In practice the app links ncnn directly from Xcode (sections 3.2–3.4), so no
+CMake step is required to build or run hanviet.
+
+## 5. Validation
+
+```bash
+scripts/native_smoke.sh           # Layer 3 + real model end-to-end (host)
+scripts/stroke_collector_test.sh  # stroke separation unit test (host)
+```
+
+Stroke separation regression test (two strokes used to merge into one): the
+unit test compiles the production `hanviet/StrokeCollector.swift` unchanged and
+asserts that a second stroke starting right after `endStroke()` never extends
+the first one. In-simulator end-to-end check:
+
+```bash
+xcrun simctl launch booted com.tontran76.hanviet -HCCRAutoStrokeTest
+# console: [HCCR-AUTO] strokes=2 ... -> PASS (separated)
+#          [HCCR] result top=十 count=5 latency=...
+```
+
+Measured on the host (Apple silicon, macOS slice): **0.45 ms average** per
+recognition (preprocess 0.02 ms + NCNN forward 0.43 ms) over 50 runs — well
+under the 5 ms target; A-series device cores are typically faster.
+
+Reference build (simulator):
+
+```bash
+xcodebuild -project hanviet.xcodeproj -scheme hanviet \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+Known cosmetic warning: `preprocess.h:29 [-Wdocumentation]` — inherited from
+the upstream header, which is kept **byte-identical** to
+`Handwritten/src/cpp/preprocess.h` for preprocessing parity (verified with
+`diff`); the comment was intentionally not "fixed".
+
+## 6. Troubleshooting
+
+**`'UIKit/UIKit.h' file not found` / `Unable to resolve module dependency: 'UIKit'`**
+The target was being compiled for **macOS**. The Xcode app template defaults to
+`SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator"`, so
+Xcode's run destination silently becomes "My Mac", where UIKit does not exist
+(this is a UIKit-based iOS app). Fix (already applied to this project):
+
+```
+SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";   # target Debug + Release
+TARGETED_DEVICE_FAMILY = "1,2";                     # iPhone + iPad (7 = visionOS)
+```
+
+Then in Xcode pick an iOS Simulator destination (e.g. **iPhone 18 Pro**) in the
+scheme toolbar before ⌘R / ⌘B. Building for `platform=macOS` now fails fast
+with "My Mac's macOS platform doesn't match hanviet.app's supported platforms"
+instead of a misleading header error.
+
+

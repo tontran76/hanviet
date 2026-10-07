@@ -1,0 +1,159 @@
+//
+//  DrawingCanvas.swift
+//  hanviet
+//
+//  Layer 1 — SwiftUI drawing surface.
+//
+//  * Pure SwiftUI `Canvas` + `DragGesture` (no UIKit view wrapping) so drawing
+//    stays on the main actor at 60 fps; only stroke points are stored.
+//  * On touch-lift a debounce timer (200 ms) fires `onSettled`, which lets
+//    ContentView rasterize the strokes to a `UIImage` and dispatch inference
+//    to a background queue — the UI never blocks on the model.
+//  * `CanvasRenderer.image(for:size:)` reproduces exactly what the user sees
+//    (white paper, black round-cap strokes) for the native preprocessing.
+//
+
+import SwiftUI
+import UIKit
+
+/// Converts strokes into the `UIImage` fed to the native engine.
+enum CanvasRenderer {
+    /// Render size cap (pixels on the long edge). The C preprocessing crops and
+    /// downsamples to 64×64 anyway; 768 px keeps rasterization well under 1 ms.
+    static let maxRasterDimension: CGFloat = 768
+
+    static func image(for strokes: [Stroke], size: CGSize, strokeWidth: CGFloat) -> UIImage? {
+        guard size.width > 1, size.height > 1, !strokes.isEmpty else { return nil }
+
+        var renderSize = size
+        let longest = max(size.width, size.height)
+        if longest > maxRasterDimension {
+            let scale = maxRasterDimension / longest
+            renderSize = CGSize(width: size.width * scale, height: size.height * scale)
+        }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1  // raw pixels == logical size; avoids double scaling
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)
+        let widthScale = renderSize.width / size.width
+        let heightScale = renderSize.height / size.height
+
+        return renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: renderSize))
+
+            let cg = ctx.cgContext
+            cg.setStrokeColor(UIColor.black.cgColor)
+            cg.setFillColor(UIColor.black.cgColor)
+            cg.setLineWidth(strokeWidth * widthScale)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+
+            for stroke in strokes {
+                guard let first = stroke.points.first else { continue }
+                if stroke.points.count == 1 {
+                    // Single tap: a round dot (a zero-length line may not fill).
+                    let r = strokeWidth * widthScale / 2
+                    let cx = first.x * widthScale
+                    let cy = first.y * heightScale
+                    cg.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: 2 * r, height: 2 * r))
+                    continue
+                }
+                cg.move(to: CGPoint(x: first.x * widthScale, y: first.y * heightScale))
+                for point in stroke.points.dropFirst() {
+                    cg.addLine(to: CGPoint(x: point.x * widthScale, y: point.y * heightScale))
+                }
+                cg.strokePath()
+            }
+        }
+    }
+}
+
+struct DrawingCanvas: View {
+    @Binding var collector: StrokeCollector
+    var strokeWidth: CGFloat = 18
+    /// Invoked ~200 ms after the finger lifts (debounced) — start inference here.
+    var onSettled: () -> Void = {}
+
+    /// Debounce task, restarted on every touch-lift.
+    @State private var debounce: Task<Void, Never>?
+
+    private let debounceNanoseconds: UInt64 = 200_000_000  // 0.2 s
+
+    var body: some View {
+        Canvas { context, size in
+            drawGuides(in: &context, size: size)
+            for stroke in collector.strokes {
+                draw(stroke, in: &context)
+            }
+        }
+        .gesture(dragGesture)
+        .accessibilityLabel("Handwriting canvas")
+    }
+
+    // MARK: - Input
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                // Note: no "isDrawing" flag here — StrokeCollector decides
+                // stroke separation by active-stroke ID, so the first point of
+                // a new touch always opens a new stroke (never extends the
+                // previous one).
+                debounce?.cancel()
+                collector.add(value.location)
+            }
+            .onEnded { _ in
+                collector.endStroke()
+                scheduleSettled()
+            }
+    }
+
+    private func scheduleSettled() {
+        debounce?.cancel()
+        debounce = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: debounceNanoseconds)
+            guard !Task.isCancelled else { return }
+            onSettled()
+        }
+    }
+
+    // MARK: - Rendering (mirrors CanvasRenderer exactly)
+
+    private func drawGuides(in context: inout GraphicsContext, size: CGSize) {
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        var guides = Path()
+        guides.move(to: CGPoint(x: 0, y: center.y))
+        guides.addLine(to: CGPoint(x: size.width, y: center.y))
+        guides.move(to: CGPoint(x: center.x, y: 0))
+        guides.addLine(to: CGPoint(x: center.x, y: size.height))
+        guides.move(to: .zero)
+        guides.addLine(to: CGPoint(x: size.width, y: size.height))
+        guides.move(to: CGPoint(x: size.width, y: 0))
+        guides.addLine(to: CGPoint(x: 0, y: size.height))
+        context.stroke(guides, with: .color(.gray.opacity(0.25)),
+                       style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
+    }
+
+    private func draw(_ stroke: Stroke, in context: inout GraphicsContext) {
+        guard let first = stroke.points.first else { return }
+        if stroke.points.count == 1 {
+            let radius = strokeWidth / 2
+            let rect = CGRect(x: first.x - radius, y: first.y - radius,
+                              width: radius * 2, height: radius * 2)
+            context.fill(Path(ellipseIn: rect), with: .color(.black))
+            return
+        }
+        var path = Path()
+        path.move(to: first)
+        for point in stroke.points.dropFirst() {
+            path.addLine(to: point)
+        }
+        context.stroke(path, with: .color(.black),
+                       style: StrokeStyle(lineWidth: strokeWidth,
+                                          lineCap: .round,
+                                          lineJoin: .round))
+    }
+}
+
