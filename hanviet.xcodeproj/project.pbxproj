@@ -117,7 +117,7 @@
 			mainGroup = 681382363075A9370055628F;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				681383073075A9370055628F /* XCRemoteSwiftPackageReference "HanziWriter" */,
+				681383073075A9370055628F /* XCRemoteSwiftPackageReference "hanziwriter-swift" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 681382403075A9370055628F /* Products */;
@@ -438,7 +438,7 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		681383073075A9370055628F /* XCRemoteSwiftPackageReference "HanziWriter" */ = {
+		681383073075A9370055628F /* XCRemoteSwiftPackageReference "hanziwriter-swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/pepebecker/hanziwriter-swift.git";
 			requirement = {
@@ -451,7 +451,7 @@
 /* Begin XCSwiftPackageProductDependency section */
 		681383083075A9370055628F /* HanziWriter */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 681383073075A9370055628F /* XCRemoteSwiftPackageReference "HanziWriter" */;
+			package = 681383073075A9370055628F /* XCRemoteSwiftPackageReference "hanziwriter-swift" */;
 			productName = HanziWriter;
 		};
 /* End XCSwiftPackageProductDependency section */

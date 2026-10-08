@@ -16,13 +16,16 @@
 //      a "Characters" header) one box per character of the word. A
 //      one-character word *is* its own character box, so for those the
 //      meanings list and the header are skipped entirely.
-//    * Single Han character boxes carry a small right-aligned stroke-order
-//      animation box (hanziwriter-swift); the readings column narrows
-//      around it. Focus drives it, exclusively and one character at a
-//      time: tapping a box focuses it and starts the animation (orange
-//      strokes over a gray outline, with an orange ring on the box),
-//      tapping it again — or anything else taking focus, like another
-//      box or a word card — stops it.
+//    * Single Han character boxes replace the header's static characters
+//      with stroke-order animation boxes (hanziwriter-swift): the
+//      simplified form's box on the left, the traditional form's box on
+//      the right — one left box only when both spellings match. The
+//      readings render underneath as full-width rows. Focus drives the
+//      boxes, exclusively and one at a time: tapping a box focuses it and
+//      starts the animation (orange strokes over a gray outline, with an
+//      orange ring), tapping it again — or anything else taking focus,
+//      like another box or a word card — stops it. Stroke geometry comes
+//      from the bundled stroke_data.db, so animation needs no network.
 //
 //  The input is capped at 8 characters (RecognitionModel.maxInputCharacters),
 //  which keeps the card row from ever overwhelming the screen.
@@ -178,24 +181,44 @@ struct LookupResultView: View {
     }
 }
 
+/// Which of a character box's two header animation boxes holds focus.
+private enum AnimationBoxPart: Hashable {
+    case simplified
+    case traditional
+}
+
+/// One exclusive focus target: a single animation box in the whole list.
+private struct AnimationBoxFocus: Hashable {
+    let characterID: WordCharacter.ID
+    let part: AnimationBoxPart
+}
+
 /// The per-character breakdown — one `HanBox` per character, and the owner
-/// of the exclusive focus that drives stroke animation. Tapping a box
-/// focuses it and starts its animation; tapping it again, or any other box
-/// taking focus (or a word card, which swaps the character list out),
-/// clears focus and the running animation stops. Exactly one character can
-/// be focused at a time.
+/// of the exclusive focus that drives stroke animation. Tapping an animation
+/// box focuses it and starts its animation; tapping it again, or any other
+/// box taking focus (or a word card, which swaps the character list out),
+/// clears focus and the running animation stops. Exactly one animation box
+/// can be focused at a time.
 private struct CharacterBoxList: View {
     let characters: [WordCharacter]
 
     /// `nil` = nothing focused (every animation stopped).
-    @State private var focusedID: WordCharacter.ID?
+    @State private var focus: AnimationBoxFocus?
 
     init(characters: [WordCharacter]) {
         self.characters = characters
-        _focusedID = State(
-            initialValue: StrokeAnimationBox.autoplayInTests
-                ? characters.first?.id
-                : nil)
+        _focus = State(initialValue: Self.initialFocus(for: characters))
+    }
+
+    /// -HCCRStrokeTest focuses the first character's simplified box as soon
+    /// as the list appears, so each phase autoplays for screenshots;
+    /// production starts with nothing focused.
+    private static func initialFocus(
+        for characters: [WordCharacter]
+    ) -> AnimationBoxFocus? {
+        guard StrokeAnimationBox.autoplayInTests,
+              let first = characters.first else { return nil }
+        return AnimationBoxFocus(characterID: first.id, part: .simplified)
     }
 
     var body: some View {
@@ -204,41 +227,45 @@ private struct CharacterBoxList: View {
                 simplified: character.simplified,
                 traditional: character.traditional,
                 entries: character.entries,
-                isFocused: character.id == focusedID,
-                onFocusToggle: {
-                    focusedID = character.id == focusedID ? nil : character.id
+                characterID: character.id,
+                focus: focus,
+                onFocus: { target in
+                    focus = focus == target ? nil : target
                 })
         }
         .onChange(of: characters) { _, _ in
             // A different word (or session — the cover is reused) means
-            // focus is gone. Under -HCCRStrokeTest re-focus the first box
-            // instead, so each phase autoplays for screenshots.
-            focusedID = StrokeAnimationBox.autoplayInTests
-                ? characters.first?.id
-                : nil
+            // focus is gone; the test flag re-focuses the first box instead.
+            focus = Self.initialFocus(for: characters)
         }
     }
 }
 
-/// One meanings box: header row with the simplified form left and the
-/// traditional form right, then one row per pronunciation (pinyin over its
-/// definition). Renders both the selected word's own entries and each of
-/// its characters — the two layouts are deliberately identical.
+/// One meanings box: header row, then one row per pronunciation (pinyin
+/// over its definition) as full-width rows underneath. Renders both the
+/// selected word's own entries and each of its characters — the two
+/// layouts are deliberately identical.
 ///
-/// Boxes holding a single Han character also show a small right-aligned
-/// stroke-order animation box, with the readings column flowing around it
-/// to the left. Focus (owned by `CharacterBoxList`) drives it: a focused
-/// box plays its strokes, an unfocused one shows the idle glyph.
+/// For a single Han character the header's static characters are replaced
+/// by stroke-order animation boxes (hanziwriter-swift): simplified on the
+/// left, traditional on the right — or just the left one when the two
+/// spellings are identical. Focus (owned by `CharacterBoxList`) drives each
+/// box individually: a focused box plays its strokes, an unfocused one
+/// shows the idle glyph.
 private struct HanBox: View {
     let simplified: String
     /// Empty when there is no known traditional counterpart to show.
     let traditional: String
     let entries: [DictEntry]
 
-    /// Exclusive focus: while true the stroke animation plays.
-    var isFocused = false
-    /// Toggles focus (and thereby the animation).
-    var onFocusToggle: () -> Void = {}
+    /// Identity of the character this box breaks down; nil for the
+    /// word-level box, which never has animation boxes.
+    var characterID: WordCharacter.ID?
+    /// The list's exclusive animation-box focus.
+    var focus: AnimationBoxFocus?
+    /// Called with the animation box that was tapped (or whose stroke data
+    /// failed to load) — `CharacterBoxList` toggles focus with it.
+    var onFocus: (AnimationBoxFocus) -> Void = { _ in }
 
     /// The single Han character whose stroke order this box can animate,
     /// if any — multi-character words and latin text cannot be animated.
@@ -251,6 +278,44 @@ private struct HanBox: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            header
+            readings
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(.secondarySystemBackground))
+        )
+    }
+
+    /// Animation-box header for single Han characters (see the type
+    /// comment) — the plain text header everywhere else.
+    @ViewBuilder private var header: some View {
+        if let character = animatableCharacter, let characterID {
+            HStack(alignment: .top, spacing: 12) {
+                animationBox(
+                    character,
+                    target: AnimationBoxFocus(
+                        characterID: characterID, part: .simplified))
+                Spacer(minLength: 12)
+                if !traditional.isEmpty, traditional != simplified {
+                    if traditional.count == 1,
+                       let traditionalCharacter = traditional.first,
+                       Segmenter.isHan(traditionalCharacter) {
+                        animationBox(
+                            traditional,
+                            target: AnimationBoxFocus(
+                                characterID: characterID,
+                                part: .traditional))
+                    } else {
+                        Text(traditional)
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } else {
             HStack(alignment: .firstTextBaseline) {
                 Text(simplified)
                     .font(.title3.weight(.semibold))
@@ -261,39 +326,24 @@ private struct HanBox: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+    }
 
-            if let character = animatableCharacter {
-                HStack(alignment: .top, spacing: 12) {
-                    readings
-                    Spacer(minLength: 8)
-                    StrokeAnimationBox(
-                        character: character,
-                        isPlaying: isFocused,
-                        onFailure: onFocusToggle)
-                        .frame(width: StrokeAnimationBox.size,
-                               height: StrokeAnimationBox.size)
-                }
-            } else {
-                readings
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(.secondarySystemBackground))
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard animatableCharacter != nil else { return }
-            onFocusToggle()
-        }
-        .accessibilityAddTraits(animatableCharacter != nil ? .isButton : [])
-        .accessibilityHint(
-            animatableCharacter != nil
-                ? "Focuses this character and plays its stroke order. Tap "
-                    + "again to stop."
-                : "")
+    private func animationBox(
+        _ character: String,
+        target: AnimationBoxFocus
+    ) -> some View {
+        StrokeAnimationBox(
+            character: character,
+            isPlaying: focus == target,
+            onFailure: { onFocus(target) })
+            .frame(width: StrokeAnimationBox.size,
+                   height: StrokeAnimationBox.size)
+            .contentShape(Rectangle())
+            .onTapGesture { onFocus(target) }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("\(character), stroke order")
+            .accessibilityHint("Plays the stroke animation. Tap again to stop.")
     }
 
     @ViewBuilder private var readings: some View {
@@ -322,7 +372,9 @@ private struct HanBox: View {
 /// Idle it shows the character itself; while playing (focused) it shows a
 /// light stroke outline that bright orange strokes are drawn over — plus a
 /// matching orange ring on the box — so an active animation is obvious at
-/// a glance. It stays on screen until focus is lost.
+/// a glance. It stays on screen until focus is lost. Stroke geometry comes
+/// from the bundled stroke_data.db — no network — with the CDN only as a
+/// safety net for characters that set does not cover.
 ///
 /// Stopping simply unmounts the web view — which is also why `detach()`
 /// removes the library's script message handlers first: HanziWriter
@@ -335,8 +387,8 @@ private struct StrokeAnimationBox: View {
 
     let character: String
     let isPlaying: Bool
-    /// Called when stroke data cannot be loaded (offline, or a character
-    /// hanzi-writer-data does not cover): fall back to the idle glyph.
+    /// Called when stroke data cannot be loaded (a character outside the
+    /// bundled set, offline): fall back to the idle glyph.
     let onFailure: () -> Void
 
     /// The writer behind the currently mounted `HWView`, captured in
@@ -380,8 +432,25 @@ private struct StrokeAnimationBox: View {
         // the light-gray guide strokes the animation draws over.
         options.outlineColor = Self.hexString(from: .systemGray5)
         // The wrapper's own failure path never reaches onLoadCharDataError,
-        // so intercept the loader itself and fall back to the idle glyph.
+        // so intercept the loader itself: bundled stroke_data.db first (no
+        // network at all), then one CDN attempt for characters outside the
+        // bundle, and finally the idle glyph via onFailure.
         options.charDataLoader = { character, onComplete in
+            if let local = Self.strokeStore?.charData(for: character) {
+                onComplete(.success(local))
+                return
+            }
+            #if DEBUG
+            // -HCCRStrokeOffline forbids the CDN step, so screenshot runs
+            // prove the bundled database alone drives the animation.
+            if ProcessInfo.processInfo.arguments
+                .contains("-HCCRStrokeOffline") {
+                DispatchQueue.main.async { onFailure() }
+                onComplete(.failure(HWCharDataLoaderError
+                    .failedToFetchAndParse))
+                return
+            }
+            #endif
             HWDefaultCharDataLoader(character: character) { result in
                 if case .failure = result {
                     DispatchQueue.main.async { onFailure() }
@@ -391,6 +460,13 @@ private struct StrokeAnimationBox: View {
         }
         return options
     }
+
+    /// Resolves the bundled stroke database once (see `StrokeDataStore`).
+    private static let strokeStore: StrokeDataStore? = {
+        guard let path = Bundle.main.path(forResource: "stroke_data",
+                                          ofType: "db") else { return nil }
+        return StrokeDataStore(path: path)
+    }()
 
     /// Removes HanziWriter's script message handlers to break the
     /// writer ↔ web view retain cycle (see the type comment).

@@ -22,11 +22,14 @@ hanviet/
 │   ├── Segmenter.swift             # input -> dictionary word cards (hybrid:
 │   │                                #   NLTokenizer boundaries + CVDICT repair)
 │   ├── DictionaryDatabase.swift    # read-only SQLite over dictionary.db
+│   ├── StrokeDataStore.swift       # read-only SQLite over stroke_data.db
 │   ├── LookupSession.swift         # cards + matches + character readings
 │   ├── LookupResultView.swift      # Layer 1: dictionary results screen
 │   ├── Pinyin.swift                # "xue2 xi2" -> "xué xí"
 │   ├── Dictionary/
 │   │   └── dictionary.db           # CVDICT (15 MB, committed, see 3.6)
+│   ├── StrokeData/
+│   │   └── stroke_data.db          # stroke order (37 MB, committed, see 3.7)
 │   ├── Native/
 │   │   ├── preprocess.c/.h         # VERBATIM copy of src/cpp/ (zero drift)
 │   │   ├── HandwrittenEngine.hpp/.cpp   # Layer 3: NCNN runner
@@ -41,8 +44,11 @@ hanviet/
 ├── scripts/fetch_ncnn.sh           # downloads/unzips both xcframeworks
 ├── scripts/fetch_dictionary.sh     # refreshes CVDICT dictionary.db (see 3.6)
 ├── scripts/gen_sqlite.py           # CVDICT.u8 -> dictionary.db generator
+├── scripts/fetch_stroke_data.sh    # refreshes stroke_data.db (see 3.7)
+├── scripts/gen_stroke_db.py        # hanzi-writer-data -> stroke_data.db
 ├── scripts/native_smoke.sh         # host-side end-to-end model test
 ├── scripts/segmenter_test.sh       # host-side segmentation + pinyin test
+├── scripts/stroke_data_test.sh     # bundled stroke database test (host)
 └── tests/engine_smoke.cpp
 ```
 
@@ -197,20 +203,42 @@ pins 0.1.0; the first build resolves the package from the network
 
 Runtime behaviour lives in `StrokeAnimationBox` (`hanviet/LookupResultView.swift`):
 
-* Only single-Han-character boxes carry the animation box (words and latin
-  text cannot be animated). Focus drives it exclusively, one character at
-  a time (`CharacterBoxList` owns the focus): tap a box to focus it and
-  play its strokes in bright orange (with an orange ring on the box), tap
-  it again — or let another box / a word card take focus — to stop;
-  stopping unmounts the web view.
-* Stroke data (`<char>.json`) is fetched on first play from
-  `https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0/` — offline or
-  uncovered characters fall back to the idle system-font glyph.
+* Only single-Han-character boxes get animation boxes — in the header row,
+  replacing the static characters: simplified on the left, traditional on
+  the right, one left box only when the spellings match (words and latin
+  text keep the text header; the readings render underneath as full-width
+  rows). Focus drives the boxes exclusively, one at a time
+  (`CharacterBoxList` owns it): tap a box to focus it and play its strokes
+  in bright orange (with an orange ring), tap again — or let another box /
+  a word card take focus — to stop; stopping unmounts the web view.
 * Before the web view is released the library's script message handlers are
   removed: HanziWriter and its WKWebView retain each other, so without that
   every play would leak a web view.
-* DEBUG-only `-HCCRStrokeTest` autoplays every character box for scripted
-  screenshot runs (pair with `-HCCRALookupTest`).
+
+Stroke geometry is generated from the
+[`hanzi-writer-data`](https://github.com/chanind/hanzi-writer-data) npm
+package (the very data the CDN serves) and **committed** as its own SQLite
+file, like `dictionary.db` — animation works fully offline:
+
+| Object | Value |
+|---|---|
+| `hanviet/StrokeData/stroke_data.db` | 9,510 characters, ~37 MB, in the synchronized root group (copied to the bundle root) |
+| `StrokeDataStore` | read-only point lookups: one throwaway connection + one indexed row per play, the same pattern as `DictionaryDatabase` |
+
+```bash
+scripts/fetch_stroke_data.sh            # no-op while the db is present
+scripts/fetch_stroke_data.sh --update   # re-download + regenerate
+```
+
+* Generator: `scripts/gen_stroke_db.py` — one `strokes(char, data)` row per
+  character, `data` being the upstream JSON re-serialized compactly; the
+  npm tarball is cached in the gitignored `third_party/hanzi-writer-data/`.
+* Resolution order in `StrokeAnimationBox.charDataLoader`: bundled db →
+  CDN (only characters the bundle lacks) → idle system-font glyph.
+* DEBUG-only `-HCCRStrokeTest` focuses the first character's simplified box
+  for scripted screenshot runs (pair with `-HCCRALookupTest`), and
+  `-HCCRStrokeOffline` forbids the CDN step so those runs prove the bundle
+  alone drives the animation.
 
 ## 4. Optional CMake equivalent
 
@@ -244,6 +272,7 @@ CMake step is required to build or run hanviet.
 scripts/native_smoke.sh           # Layer 3 + real model end-to-end (host)
 scripts/stroke_collector_test.sh  # stroke separation unit test (host)
 scripts/segmenter_test.sh         # segmentation + pinyin + CVDICT queries (host)
+scripts/stroke_data_test.sh       # bundled stroke database contents (host)
 ```
 
 `scripts/segmenter_test.sh` compiles the production `Segmenter.swift`,
