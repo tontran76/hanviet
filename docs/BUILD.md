@@ -159,8 +159,9 @@ scripts/fetch_dictionary.sh --update   # re-download CVDICT.u8 + regenerate
   written in the CVDICT repo) — `CVDICT.u8` -> `entries` table plus the
   `idx_simplified` / `idx_traditional` indexes that back
   `DictionaryDatabase`'s exact lookups and prefix range scans.
-* `CVDICT.u8` comes from `$CVDICT_DIR/CVDICT.u8` when `CVDICT_DIR` is set
-  (local checkout, no download), otherwise from
+* `CVDICT.u8` comes from `--dir <path>/CVDICT.u8` (or the `CVDICT_DIR`
+  environment variable) when a local CVDICT checkout is supplied — handy for
+  testing an upstream fix before it lands on GitHub; otherwise from
   `https://raw.githubusercontent.com/ph0ngp/CVDICT/main/CVDICT.u8`, cached
   in the gitignored `third_party/CVDICT/` (`CVDICT_URL` overrides).
 * Regeneration writes `dictionary.db.tmp` and renames it into place, so a

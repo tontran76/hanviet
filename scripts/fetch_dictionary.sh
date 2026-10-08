@@ -9,10 +9,13 @@
 #
 #   scripts/fetch_dictionary.sh            # no-op when the db is present
 #   scripts/fetch_dictionary.sh --update   # re-download CVDICT.u8 + regenerate
+#   scripts/fetch_dictionary.sh --dir ~/git/CVDICT --update  # build from a
+#                                          # local CVDICT checkout instead
 #
 # Sources for CVDICT.u8 (first match wins):
-#   1. $CVDICT_DIR/CVDICT.u8            local CVDICT checkout (no download)
-#   2. GitHub (raw, default branch main) cached in third_party/CVDICT/
+#   1. --dir <path>/CVDICT.u8         explicit local CVDICT checkout
+#   2. $CVDICT_DIR/CVDICT.u8          same, supplied as an environment variable
+#   3. GitHub (raw, default branch main) cached in third_party/CVDICT/
 #
 # Requires python3 (macOS ships one). The generator lives in this repo:
 # scripts/gen_sqlite.py.
@@ -24,11 +27,19 @@ CACHE="third_party/CVDICT"                 # gitignored via third_party/
 U8_URL="${CVDICT_URL:-https://raw.githubusercontent.com/ph0ngp/CVDICT/main/CVDICT.u8}"
 
 UPDATE=0
-for arg in "$@"; do
-  case "$arg" in
-    --update|-u) UPDATE=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
-    *) echo "unknown argument: $arg (see --help)" >&2; exit 2 ;;
+SOURCE_DIR="${CVDICT_DIR:-}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --update|-u) UPDATE=1; shift ;;
+    --dir)
+      if [[ $# -lt 2 ]]; then
+        echo "error: --dir needs a path (see --help)" >&2
+        exit 2
+      fi
+      SOURCE_DIR="$2"; shift 2 ;;
+    --dir=*) SOURCE_DIR="${1#--dir=}"; shift ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
 
@@ -39,10 +50,10 @@ if [[ -f "$DB" && "$UPDATE" -eq 0 ]]; then
 fi
 
 # --- 1. Locate CVDICT.u8 ----------------------------------------------------
-if [[ -n "${CVDICT_DIR:-}" ]]; then
-  U8="$CVDICT_DIR/CVDICT.u8"
+if [[ -n "$SOURCE_DIR" ]]; then
+  U8="$SOURCE_DIR/CVDICT.u8"
   if [[ ! -f "$U8" ]]; then
-    echo "error: $U8 not found (CVDICT_DIR=$CVDICT_DIR)" >&2
+    echo "error: $U8 not found (--dir $SOURCE_DIR)" >&2
     exit 1
   fi
   echo "source: local checkout $U8"
