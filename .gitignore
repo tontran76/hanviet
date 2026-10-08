@@ -7,9 +7,6 @@ DerivedData/
 # Vendored binary dependencies (re-fetch with scripts/fetch_ncnn.sh)
 third_party/
 
-# CVDICT dictionary database (re-fetch with scripts/fetch_dictionary.sh)
-hanviet/Dictionary/*.db
-
 # CMake (optional native-lib build)
 build/
 cmake-build-*/

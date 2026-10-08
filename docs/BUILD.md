@@ -26,7 +26,7 @@ hanviet/
 │   ├── LookupResultView.swift      # Layer 1: dictionary results screen
 │   ├── Pinyin.swift                # "xue2 xi2" -> "xué xí"
 │   ├── Dictionary/
-│   │   └── dictionary.db           # CVDICT (15 MB, gitignored, see 3.6)
+│   │   └── dictionary.db           # CVDICT (15 MB, committed, see 3.6)
 │   ├── Native/
 │   │   ├── preprocess.c/.h         # VERBATIM copy of src/cpp/ (zero drift)
 │   │   ├── HandwrittenEngine.hpp/.cpp   # Layer 3: NCNN runner
@@ -39,7 +39,8 @@ hanviet/
 │   ├── ncnn.xcframework            # ncnn-20260526-apple.zip (CPU-only)
 │   └── openmp.xcframework          # required: ncnn references omp_* symbols
 ├── scripts/fetch_ncnn.sh           # downloads/unzips both xcframeworks
-├── scripts/fetch_dictionary.sh     # copies CVDICT dictionary.db into the app
+├── scripts/fetch_dictionary.sh     # refreshes CVDICT dictionary.db (see 3.6)
+├── scripts/gen_sqlite.py           # CVDICT.u8 -> dictionary.db generator
 ├── scripts/native_smoke.sh         # host-side end-to-end model test
 ├── scripts/segmenter_test.sh       # host-side segmentation + pinyin test
 └── tests/engine_smoke.cpp
@@ -131,6 +132,50 @@ ls "$BUILT_PRODUCTS_DIR/hanviet.app" | grep -E 'param|bin|json'
 
 At runtime they are resolved with `Bundle.main.path(forResource:ofType:)`
 (see `RecognitionModel.init`).
+
+### 3.6 Dictionary (CVDICT SQLite)
+
+The lookup flow queries the CVDICT Hán-Việt dictionary (122,596 entries)
+from a 15 MB SQLite file bundled as a resource.
+
+| Object | Value |
+|---|---|
+| `PBXFileReference` (68138306) | `libsqlite3.tbd`, `sourceTree = SDKROOT`, `path = usr/lib/libsqlite3.tbd` |
+| `PBXBuildFile` (68138305) | in the `PBXFrameworksBuildPhase` (6813823C) alongside ncnn/openmp |
+
+Swift accesses it with `import SQLite3` (SDK Clang module) — the explicit
+`.tbd` entry keeps the link visible and independent of autolinking.
+
+`dictionary.db` is **committed** to this repo (like `model.ncnn.bin`): a
+fresh clone builds with no Python and no network. The script below exists to
+*refresh* it when upstream CVDICT publishes new entries:
+
+```bash
+scripts/fetch_dictionary.sh            # no-op while the db is present
+scripts/fetch_dictionary.sh --update   # re-download CVDICT.u8 + regenerate
+```
+
+* Generator: `scripts/gen_sqlite.py` (parameterized copy of the script
+  written in the CVDICT repo) — `CVDICT.u8` -> `entries` table plus the
+  `idx_simplified` / `idx_traditional` indexes that back
+  `DictionaryDatabase`'s exact lookups and prefix range scans.
+* `CVDICT.u8` comes from `$CVDICT_DIR/CVDICT.u8` when `CVDICT_DIR` is set
+  (local checkout, no download), otherwise from
+  `https://raw.githubusercontent.com/ph0ngp/CVDICT/main/CVDICT.u8`, cached
+  in the gitignored `third_party/CVDICT/` (`CVDICT_URL` overrides).
+* Regeneration writes `dictionary.db.tmp` and renames it into place, so a
+  failed run can never leave a half-written database in the tree.
+* Known data quirk: upstream line 67267 (`澳洲廣播電臺`, double `[[` in the
+  pinyin) is unparsable and skipped — 122,596 of 122,597 rows load, same as
+  the original conversion.
+* `hanviet/Dictionary/*.db` sits inside the synchronized root group, so Xcode
+  copies it into the app bundle root like the model assets. Verify after a
+  build: `ls "$BUILT_PRODUCTS_DIR/hanviet.app" | grep db`.
+* Queries run read-only, one throwaway connection per call, always off the
+  main actor (`DictionaryDatabase` is a stateless Sendable value type;
+  `RecognitionModel.lookup()` calls it on its serial background queue).
+* Input is capped at 8 characters (`RecognitionModel.maxInputCharacters`),
+  which bounds both the segmenter window and the results screen's card row.
 
 ## 4. Optional CMake equivalent
 
