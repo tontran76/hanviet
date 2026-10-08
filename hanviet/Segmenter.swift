@@ -114,6 +114,12 @@ nonisolated struct Segmenter: Sendable {
         return runs
     }
 
+    /// True for CJK ideographs — the only characters that get their own box
+    /// in the lookup screen's per-character breakdown.
+    static func isHan(_ character: Character) -> Bool {
+        scalarClass(of: character) == 0
+    }
+
     /// 0 = CJK ideograph, 2 = punctuation/symbol (dropped), 1 = anything else.
     private static func scalarClass(of character: Character) -> Int {
         guard let scalar = character.unicodeScalars.first else { return 1 }

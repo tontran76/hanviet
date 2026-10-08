@@ -22,7 +22,7 @@ hanviet/
 │   ├── Segmenter.swift             # input -> dictionary word cards (hybrid:
 │   │                                #   NLTokenizer boundaries + CVDICT repair)
 │   ├── DictionaryDatabase.swift    # read-only SQLite over dictionary.db
-│   ├── LookupSession.swift         # cards + matches + prefix suggestions
+│   ├── LookupSession.swift         # cards + matches + character readings
 │   ├── LookupResultView.swift      # Layer 1: dictionary results screen
 │   ├── Pinyin.swift                # "xue2 xi2" -> "xué xí"
 │   ├── Dictionary/

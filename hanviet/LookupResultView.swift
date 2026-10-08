@@ -10,9 +10,12 @@
 //      the input, badged with its match count (or "no entry"). Tapping a
 //      card only changes the selection: every card's results were resolved
 //      up front in LookupSession.build, so switching is instant.
-//    * Below: the selected card's matches — traditional/simplified, pinyin
-//      in tone-marked form, and the Vietnamese definition. Cards without an
-//      exact entry show prefix suggestions instead.
+//    * Below: everything as identical "meanings boxes" — header row with
+//      simplified left / traditional right, then one pinyin + definition
+//      row per reading. First the selected word's own entries, then (under
+//      a "Characters" header) one box per character of the word. A
+//      one-character word *is* its own character box, so for those the
+//      meanings list and the header are skipped entirely.
 //
 //  The input is capped at 8 characters (RecognitionModel.maxInputCharacters),
 //  which keeps the card row from ever overwhelming the screen.
@@ -46,9 +49,16 @@ struct LookupResultView: View {
                 }
             }
         }
-        .onAppear {
-            // Auto-select the first card so the screen opens with content.
-            if selectedID == nil { selectedID = session.words.first?.id }
+        .onAppear { revalidateSelection() }
+        .onChange(of: session.id) { _, _ in revalidateSelection() }
+    }
+
+    /// Auto-selects the first card when nothing is selected, or when the
+    /// session was swapped underneath the view (the full-screen cover can
+    /// be reused across rapid lookups, leaving a stale selection id).
+    private func revalidateSelection() {
+        if selectedID == nil || !session.words.contains(where: { $0.id == selectedID }) {
+            selectedID = session.words.first?.id
         }
     }
 
@@ -102,31 +112,40 @@ struct LookupResultView: View {
     }
 
     private func cardBadge(_ word: LookupWord) -> String {
-        if !word.entries.isEmpty {
-            return word.entries.count == 1 ? "1 meaning" : "\(word.entries.count) meanings"
-        }
-        return word.suggestions.isEmpty ? "no entry" : "\(word.suggestions.count) suggestions"
+        guard !word.entries.isEmpty else { return "no entry" }
+        return word.entries.count == 1 ? "1 meaning" : "\(word.entries.count) meanings"
     }
 
     private var matchArea: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if let word = selectedWord {
-                    if word.entries.isEmpty {
-                        emptyState(word)
-                    } else {
-                        ForEach(word.entries) { entry in
-                            MatchRow(entry: entry)
+                    // A one-character word *is* its own character box: skip
+                    // the duplicate meanings box and the section header.
+                    let singleCharacter = isSingleCharacter(word)
+
+                    if !singleCharacter {
+                        if word.entries.isEmpty {
+                            emptyState(word)
+                        } else {
+                            HanBox(
+                                simplified: word.entries.first?.simplified ?? word.text,
+                                traditional: word.entries.first?.traditional ?? "",
+                                entries: word.entries)
+                        }
+
+                        if !word.characters.isEmpty {
+                            Text("Characters")
+                                .font(.headline)
+                                .padding(.top, 4)
                         }
                     }
 
-                    if !word.suggestions.isEmpty {
-                        Text(word.entries.isEmpty ? "Suggestions" : "Also related")
-                            .font(.headline)
-                            .padding(.top, 4)
-                        ForEach(word.suggestions) { entry in
-                            MatchRow(entry: entry, isSuggestion: true)
-                        }
+                    ForEach(word.characters) { character in
+                        HanBox(
+                            simplified: character.simplified,
+                            traditional: character.traditional,
+                            entries: character.entries)
                     }
                 } else {
                     ContentUnavailableView(
@@ -141,6 +160,10 @@ struct LookupResultView: View {
         .background(Color(.systemGroupedBackground))
     }
 
+    private func isSingleCharacter(_ word: LookupWord) -> Bool {
+        word.characters.count == 1
+    }
+
     private func emptyState(_ word: LookupWord) -> some View {
         ContentUnavailableView {
             Label("No exact entry", systemImage: "questionmark.circle")
@@ -150,34 +173,46 @@ struct LookupResultView: View {
     }
 }
 
-/// One dictionary meaning (or suggestion) of the selected word.
-private struct MatchRow: View {
-    let entry: DictEntry
-    var isSuggestion = false
+/// One meanings box: header row with the simplified form left and the
+/// traditional form right, then one row per pronunciation (pinyin over its
+/// definition). Renders both the selected word's own entries and each of
+/// its characters — the two layouts are deliberately identical.
+private struct HanBox: View {
+    let simplified: String
+    /// Empty when there is no known traditional counterpart to show.
+    let traditional: String
+    let entries: [DictEntry]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(entry.simplified)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(simplified)
                     .font(.title3.weight(.semibold))
-                if entry.traditional != entry.simplified {
-                    Text(entry.traditional)
-                        .font(.subheadline)
+                Spacer(minLength: 12)
+                if !traditional.isEmpty {
+                    Text(traditional)
+                        .font(.title3)
                         .foregroundStyle(.secondary)
                 }
-                if isSuggestion {
-                    Image(systemName: "arrow.turn.down.right")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Text(Pinyin.display(entry.pinyin))
-                    .font(.subheadline.monospaced())
-                    .foregroundStyle(.secondary)
             }
-            Text(entry.definition)
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
+
+            if entries.isEmpty {
+                Text("No pinyin entry in CVDICT")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(entries) { entry in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(Pinyin.display(entry.pinyin))
+                            .font(.subheadline.weight(.semibold))
+                        Text(entry.definition)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

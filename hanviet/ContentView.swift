@@ -144,9 +144,9 @@ final class RecognitionModel: ObservableObject {
             #if DEBUG
             NSLog("[HCCR-LOOKUP] text=%@ cards=%d", text, session.words.count)
             for word in session.words {
-                NSLog("[HCCR-LOOKUP]   %@ known=%@ hits=%d suggestions=%d first=%@",
+                NSLog("[HCCR-LOOKUP]   %@ known=%@ hits=%d chars=%d first=%@",
                       word.text, word.isKnown ? "yes" : "no",
-                      word.entries.count, word.suggestions.count,
+                      word.entries.count, word.characters.count,
                       word.entries.first?.definition ?? "-")
             }
             #endif
@@ -382,13 +382,28 @@ final class RecognitionModel: ObservableObject {
     static let lookupTestArgument = "-HCCRALookupTest"
 
     /// Sets a known two-word input and runs a real lookup (segmentation +
-    /// SQLite + results screen). Use with:
+    /// SQLite + results screen), then a single-character lookup — the two
+    /// results-screen layouts (meanings box + Characters header vs. the
+    /// lone character box). Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRALookupTest
     /// and scrape the console for "[HCCR-LOOKUP]".
     func runAutomatedLookupTest() {
         typedText = "学习"
         enforceInputLimit()
         lookup()
+
+        Task { @MainActor in
+            // Wait for the first session, leave it on screen long enough to
+            // inspect, then swap to the single-character case.
+            for _ in 0..<50 where lookupSession == nil {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            lookupSession = nil
+            typedText = "学"
+            enforceInputLimit()
+            lookup()
+        }
     }
 }
 

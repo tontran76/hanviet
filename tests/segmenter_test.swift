@@ -141,6 +141,18 @@ struct SegmenterTest {
             expect(session.words.first?.entries.first.map {
                 Pinyin.display($0.pinyin) == "xué xí"
             } == true, "first card's meaning shows xué xí")
+
+            let breakdown = session.words.first?.characters ?? []
+            expect(breakdown.map(\.simplified) == ["学", "习"],
+                   "per-character breakdown of 学习 (got \(breakdown.map(\.simplified)))")
+            expect(breakdown.first?.traditional == "學"
+                   && breakdown.last?.traditional == "習",
+                   "traditional forms for the header row (got \(breakdown.map(\.traditional)))")
+            expect(breakdown.allSatisfy { !$0.entries.isEmpty },
+                   "both characters resolve to pinyin entries")
+            expect(breakdown.first?.entries.first.map {
+                Pinyin.display($0.pinyin) == "xué"
+            } == true, "first character's pinyin renders as xué")
         } else {
             print("  skip- dictionary.db not supplied — fixture-only run")
         }
