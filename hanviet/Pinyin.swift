@@ -61,7 +61,7 @@ nonisolated enum Pinyin {
             characters.firstIndex { candidates.contains($0) }
         }
         func offset(_ intIndex: Int) -> String.Index {
-            syllable.index(atOffset: intIndex)
+            syllable.index(syllable.startIndex, offsetBy: intIndex)
         }
         if let index = firstIndex(of: ["a"]) { return offset(index) }
         if let index = firstIndex(of: ["e"]) { return offset(index) }

@@ -178,6 +178,37 @@ scripts/fetch_dictionary.sh --update   # re-download CVDICT.u8 + regenerate
 * Input is capped at 8 characters (`RecognitionModel.maxInputCharacters`),
   which bounds both the segmenter window and the results screen's card row.
 
+### 3.7 Stroke animation (hanziwriter-swift, SwiftPM)
+
+The lookup screen's per-character stroke-order animation embeds
+[`hanziwriter-swift`](https://github.com/pepebecker/hanziwriter-swift) 0.1.0 —
+a WKWebView wrapper around `hanzi-writer.js` and the project's only SwiftPM
+dependency:
+
+| Object | Value |
+|---|---|
+| `XCRemoteSwiftPackageReference` (68138307) | `https://github.com/pepebecker/hanziwriter-swift.git`, `upToNextMajorVersion 0.1.0` |
+| `XCSwiftPackageProductDependency` (68138308) | product `HanziWriter`, in the target's `packageProductDependencies` |
+| `PBXBuildFile` (68138309) | product reference in the `PBXFrameworksBuildPhase` (6813823C) |
+
+`hanviet.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`
+pins 0.1.0; the first build resolves the package from the network
+(`xcodebuild -resolvePackageDependencies -project hanviet.xcodeproj -scheme hanviet`).
+
+Runtime behaviour lives in `StrokeAnimationBox` (`hanviet/LookupResultView.swift`):
+
+* Only single-Han-character boxes carry the animation box (words and latin
+  text cannot be animated); tapping the character box plays the stroke
+  order, tapping again stops it — stop simply unmounts the web view.
+* Stroke data (`<char>.json`) is fetched on first play from
+  `https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0/` — offline or
+  uncovered characters fall back to the idle system-font glyph.
+* Before the web view is released the library's script message handlers are
+  removed: HanziWriter and its WKWebView retain each other, so without that
+  every play would leak a web view.
+* DEBUG-only `-HCCRStrokeTest` autoplays every character box for scripted
+  screenshot runs (pair with `-HCCRALookupTest`).
+
 ## 4. Optional CMake equivalent
 
 CMake is only needed if you build the native core as a separate static library

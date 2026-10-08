@@ -10,6 +10,7 @@
 		681383033075A9370055628F /* ncnn.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 681383013075A9370055628F /* ncnn.xcframework */; };
 		681383043075A9370055628F /* openmp.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 681383023075A9370055628F /* openmp.xcframework */; };
 		681383053075A9370055628F /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 681383063075A9370055628F /* libsqlite3.tbd */; };
+		681383093075A9370055628F /* HanziWriter in Frameworks */ = {isa = PBXBuildFile; productRef = 681383083075A9370055628F /* HanziWriter */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -34,6 +35,7 @@
 				681383033075A9370055628F /* ncnn.xcframework in Frameworks */,
 				681383043075A9370055628F /* openmp.xcframework in Frameworks */,
 				681383053075A9370055628F /* libsqlite3.tbd in Frameworks */,
+				681383093075A9370055628F /* HanziWriter in Frameworks */,
 			);
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -83,6 +85,9 @@
 				681382413075A9370055628F /* hanviet */,
 			);
 			name = hanviet;
+			packageProductDependencies = (
+				681383083075A9370055628F /* HanziWriter */,
+			);
 			productName = hanviet;
 			productReference = 6813823F3075A9370055628F /* hanviet.app */;
 			productType = "com.apple.product-type.application";
@@ -111,6 +116,9 @@
 			);
 			mainGroup = 681382363075A9370055628F;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				681383073075A9370055628F /* XCRemoteSwiftPackageReference "HanziWriter" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 681382403075A9370055628F /* Products */;
 			projectDirPath = "";
@@ -428,6 +436,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		681383073075A9370055628F /* XCRemoteSwiftPackageReference "HanziWriter" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/pepebecker/hanziwriter-swift.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.1.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		681383083075A9370055628F /* HanziWriter */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 681383073075A9370055628F /* XCRemoteSwiftPackageReference "HanziWriter" */;
+			productName = HanziWriter;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 681382373075A9370055628F /* Project object */;
 	validationLevel = 1;
