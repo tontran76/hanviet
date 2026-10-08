@@ -198,8 +198,11 @@ pins 0.1.0; the first build resolves the package from the network
 Runtime behaviour lives in `StrokeAnimationBox` (`hanviet/LookupResultView.swift`):
 
 * Only single-Han-character boxes carry the animation box (words and latin
-  text cannot be animated); tapping the character box plays the stroke
-  order, tapping again stops it — stop simply unmounts the web view.
+  text cannot be animated). Focus drives it exclusively, one character at
+  a time (`CharacterBoxList` owns the focus): tap a box to focus it and
+  play its strokes in bright orange (with an orange ring on the box), tap
+  it again — or let another box / a word card take focus — to stop;
+  stopping unmounts the web view.
 * Stroke data (`<char>.json`) is fetched on first play from
   `https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0/` — offline or
   uncovered characters fall back to the idle system-font glyph.

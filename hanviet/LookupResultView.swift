@@ -18,8 +18,11 @@
 //      meanings list and the header are skipped entirely.
 //    * Single Han character boxes carry a small right-aligned stroke-order
 //      animation box (hanziwriter-swift); the readings column narrows
-//      around it. Tapping the character box plays the animation, tapping
-//      again stops it.
+//      around it. Focus drives it, exclusively and one character at a
+//      time: tapping a box focuses it and starts the animation (orange
+//      strokes over a gray outline, with an orange ring on the box),
+//      tapping it again — or anything else taking focus, like another
+//      box or a word card — stops it.
 //
 //  The input is capped at 8 characters (RecognitionModel.maxInputCharacters),
 //  which keeps the card row from ever overwhelming the screen.
@@ -148,12 +151,7 @@ struct LookupResultView: View {
                         }
                     }
 
-                    ForEach(word.characters) { character in
-                        HanBox(
-                            simplified: character.simplified,
-                            traditional: character.traditional,
-                            entries: character.entries)
-                    }
+                    CharacterBoxList(characters: word.characters)
                 } else {
                     ContentUnavailableView(
                         "Nothing to look up",
@@ -180,6 +178,48 @@ struct LookupResultView: View {
     }
 }
 
+/// The per-character breakdown — one `HanBox` per character, and the owner
+/// of the exclusive focus that drives stroke animation. Tapping a box
+/// focuses it and starts its animation; tapping it again, or any other box
+/// taking focus (or a word card, which swaps the character list out),
+/// clears focus and the running animation stops. Exactly one character can
+/// be focused at a time.
+private struct CharacterBoxList: View {
+    let characters: [WordCharacter]
+
+    /// `nil` = nothing focused (every animation stopped).
+    @State private var focusedID: WordCharacter.ID?
+
+    init(characters: [WordCharacter]) {
+        self.characters = characters
+        _focusedID = State(
+            initialValue: StrokeAnimationBox.autoplayInTests
+                ? characters.first?.id
+                : nil)
+    }
+
+    var body: some View {
+        ForEach(characters) { character in
+            HanBox(
+                simplified: character.simplified,
+                traditional: character.traditional,
+                entries: character.entries,
+                isFocused: character.id == focusedID,
+                onFocusToggle: {
+                    focusedID = character.id == focusedID ? nil : character.id
+                })
+        }
+        .onChange(of: characters) { _, _ in
+            // A different word (or session — the cover is reused) means
+            // focus is gone. Under -HCCRStrokeTest re-focus the first box
+            // instead, so each phase autoplays for screenshots.
+            focusedID = StrokeAnimationBox.autoplayInTests
+                ? characters.first?.id
+                : nil
+        }
+    }
+}
+
 /// One meanings box: header row with the simplified form left and the
 /// traditional form right, then one row per pronunciation (pinyin over its
 /// definition). Renders both the selected word's own entries and each of
@@ -187,15 +227,18 @@ struct LookupResultView: View {
 ///
 /// Boxes holding a single Han character also show a small right-aligned
 /// stroke-order animation box, with the readings column flowing around it
-/// to the left. Tapping anywhere on such a box plays the animation;
-/// tapping again stops it.
+/// to the left. Focus (owned by `CharacterBoxList`) drives it: a focused
+/// box plays its strokes, an unfocused one shows the idle glyph.
 private struct HanBox: View {
     let simplified: String
     /// Empty when there is no known traditional counterpart to show.
     let traditional: String
     let entries: [DictEntry]
 
-    @State private var isAnimating = StrokeAnimationBox.autoplayInTests
+    /// Exclusive focus: while true the stroke animation plays.
+    var isFocused = false
+    /// Toggles focus (and thereby the animation).
+    var onFocusToggle: () -> Void = {}
 
     /// The single Han character whose stroke order this box can animate,
     /// if any — multi-character words and latin text cannot be animated.
@@ -225,8 +268,8 @@ private struct HanBox: View {
                     Spacer(minLength: 8)
                     StrokeAnimationBox(
                         character: character,
-                        isPlaying: isAnimating,
-                        onFailure: { isAnimating = false })
+                        isPlaying: isFocused,
+                        onFailure: onFocusToggle)
                         .frame(width: StrokeAnimationBox.size,
                                height: StrokeAnimationBox.size)
                 }
@@ -243,12 +286,13 @@ private struct HanBox: View {
         .contentShape(Rectangle())
         .onTapGesture {
             guard animatableCharacter != nil else { return }
-            isAnimating.toggle()
+            onFocusToggle()
         }
         .accessibilityAddTraits(animatableCharacter != nil ? .isButton : [])
         .accessibilityHint(
             animatableCharacter != nil
-                ? "Plays the stroke order animation. Tap again to stop."
+                ? "Focuses this character and plays its stroke order. Tap "
+                    + "again to stop."
                 : "")
     }
 
@@ -275,9 +319,10 @@ private struct HanBox: View {
 
 /// A small square box that draws the stroke order of `character` using
 /// hanziwriter-swift (a WKWebView hosting the bundled hanzi-writer.js).
-/// Idle it shows the character itself; while playing it shows a light
-/// stroke outline that the strokes are drawn over, then stays on screen
-/// until playback is stopped.
+/// Idle it shows the character itself; while playing (focused) it shows a
+/// light stroke outline that bright orange strokes are drawn over — plus a
+/// matching orange ring on the box — so an active animation is obvious at
+/// a glance. It stays on screen until focus is lost.
 ///
 /// Stopping simply unmounts the web view — which is also why `detach()`
 /// removes the library's script message handlers first: HanziWriter
@@ -303,7 +348,11 @@ private struct StrokeAnimationBox: View {
             .fill(Color(.tertiarySystemBackground))
             .overlay {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color(.separator), lineWidth: 1)
+                    .strokeBorder(
+                        isPlaying
+                            ? Color(.systemOrange)
+                            : Color(.separator),
+                        lineWidth: isPlaying ? 2 : 1)
             }
             .overlay {
                 if isPlaying {
@@ -326,8 +375,10 @@ private struct StrokeAnimationBox: View {
         options.padding = 4
         options.showOutline = true
         options.showCharacter = false
-        options.strokeColor = Self.hexString(from: .label)
-        options.outlineColor = Self.hexString(from: .tertiaryLabel)
+        options.strokeColor = Self.hexString(from: .systemOrange)
+        // Opaque only — hexString drops alpha, so pick a pre-blended color:
+        // the light-gray guide strokes the animation draws over.
+        options.outlineColor = Self.hexString(from: .systemGray5)
         // The wrapper's own failure path never reaches onLoadCharDataError,
         // so intercept the loader itself and fall back to the idle glyph.
         options.charDataLoader = { character, onComplete in
@@ -378,9 +429,9 @@ private struct StrokeAnimationBox: View {
         "quiz.onComplete", "quiz.onCorrectStroke", "quiz.onMistake",
     ]
 
-    /// DEBUG: `-HCCRStrokeTest` starts every character box playing as soon
-    /// as it appears, so the animation can be verified from simctl (which
-    /// cannot tap). Production builds never autoplay.
+    /// DEBUG: `-HCCRStrokeTest` focuses the first character box as soon as
+    /// its list appears (see `CharacterBoxList`), so the animation can be
+    /// verified from simctl (which cannot tap). Production never autoplays.
     static var autoplayInTests: Bool {
         #if DEBUG
         return ProcessInfo.processInfo.arguments.contains("-HCCRStrokeTest")

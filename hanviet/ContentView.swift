@@ -384,8 +384,9 @@ final class RecognitionModel: ObservableObject {
     /// Sets a known two-word input and runs a real lookup (segmentation +
     /// SQLite + results screen), then a single-character lookup — the two
     /// results-screen layouts (meanings box + Characters header vs. the
-    /// lone character box). Combine with `-HCCRStrokeTest` to autoplay the
-    /// character boxes' stroke animations. Use with:
+    /// lone character box). Combine with `-HCCRStrokeTest` to focus the
+    /// first character box automatically (its stroke animation autoplays).
+    /// Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRALookupTest
     /// and scrape the console for "[HCCR-LOOKUP]".
     func runAutomatedLookupTest() {
