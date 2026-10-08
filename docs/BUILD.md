@@ -19,6 +19,14 @@ hanviet/
 │   ├── hanviet-Bridging-Header.h   # Deliverable 1: Swift <-> ObjC(++) bridge
 │   ├── ContentView.swift           # Layer 1: UI + async pipeline
 │   ├── DrawingCanvas.swift         # Layer 1: canvas + debounce + rasterizer
+│   ├── Segmenter.swift             # input -> dictionary word cards (hybrid:
+│   │                                #   NLTokenizer boundaries + CVDICT repair)
+│   ├── DictionaryDatabase.swift    # read-only SQLite over dictionary.db
+│   ├── LookupSession.swift         # cards + matches + prefix suggestions
+│   ├── LookupResultView.swift      # Layer 1: dictionary results screen
+│   ├── Pinyin.swift                # "xue2 xi2" -> "xué xí"
+│   ├── Dictionary/
+│   │   └── dictionary.db           # CVDICT (15 MB, gitignored, see 3.6)
 │   ├── Native/
 │   │   ├── preprocess.c/.h         # VERBATIM copy of src/cpp/ (zero drift)
 │   │   ├── HandwrittenEngine.hpp/.cpp   # Layer 3: NCNN runner
@@ -31,7 +39,9 @@ hanviet/
 │   ├── ncnn.xcframework            # ncnn-20260526-apple.zip (CPU-only)
 │   └── openmp.xcframework          # required: ncnn references omp_* symbols
 ├── scripts/fetch_ncnn.sh           # downloads/unzips both xcframeworks
+├── scripts/fetch_dictionary.sh     # copies CVDICT dictionary.db into the app
 ├── scripts/native_smoke.sh         # host-side end-to-end model test
+├── scripts/segmenter_test.sh       # host-side segmentation + pinyin test
 └── tests/engine_smoke.cpp
 ```
 
@@ -153,7 +163,16 @@ CMake step is required to build or run hanviet.
 ```bash
 scripts/native_smoke.sh           # Layer 3 + real model end-to-end (host)
 scripts/stroke_collector_test.sh  # stroke separation unit test (host)
+scripts/segmenter_test.sh         # segmentation + pinyin + CVDICT queries (host)
 ```
+
+`scripts/segmenter_test.sh` compiles the production `Segmenter.swift`,
+`Pinyin.swift`, `DictionaryDatabase.swift` and `LookupSession.swift`
+unchanged; with `hanviet/Dictionary/dictionary.db` present it also exercises
+real CVDICT lookups (exact match on both Han columns, prefix scans, and the
+full `LookupSession.build` pipeline). Segmentation is the hybrid design:
+NLTokenizer (zh-Hans) proposes boundaries, forward maximum matching against
+the CVDICT key set repairs them, so every card maps to a real entry.
 
 Stroke separation regression test (two strokes used to merge into one): the
 unit test compiles the production `hanviet/StrokeCollector.swift` unchanged and

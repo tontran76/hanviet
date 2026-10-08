@@ -34,6 +34,10 @@ final class RecognitionModel: ObservableObject {
     /// see is exactly what gets recognized. Change it in one place only.
     static let strokeWidth: CGFloat = 14
 
+    /// Hard cap on the input text: keeps the lookup screen's card row (one
+    /// card per segmented word) a reasonable width — see LookupResultView.
+    static let maxInputCharacters = 8
+
     @Published var collector = StrokeCollector()
     @Published var candidates: [Candidate] = []
     @Published var latencyMs: Double?
@@ -45,6 +49,12 @@ final class RecognitionModel: ObservableObject {
     /// Content of the editable text box. Candidates are appended here when the
     /// user taps one; the field itself stays a plain, freely editable TextField.
     @Published var typedText: String = ""
+
+    /// True while a lookup runs — disables the Look up button.
+    @Published var isLookingUp = false
+    /// Set when a lookup completes; ContentView presents it as the dictionary
+    /// results screen (full-screen cover).
+    @Published var lookupSession: LookupSession?
 
     /// Where the character most recently taken from the candidate row sits in
     /// `typedText`, and what it was. While the same row is still on screen a
@@ -98,6 +108,61 @@ final class RecognitionModel: ObservableObject {
         lastSelection = nil
     }
 
+    /// Enforces `maxInputCharacters` after *any* edit to the text box
+    /// (candidate taps are capped inside `select`, so this mainly catches
+    /// typing and pasting). Truncation drops the re-selection bookkeeping
+    /// because the offsets it stores may no longer line up.
+    func enforceInputLimit() {
+        guard typedText.count > Self.maxInputCharacters else { return }
+        typedText = String(typedText.prefix(Self.maxInputCharacters))
+        lastSelection = nil
+        status = "Input capped at \(Self.maxInputCharacters) characters"
+    }
+
+    /// Splits the text box into word cards and resolves them against CVDICT,
+    /// then publishes the results screen. Segmentation (NLTokenizer) and all
+    /// SQLite work run on the background queue — the main actor only ever
+    /// receives the finished session.
+    func lookup() {
+        let text = String(typedText.prefix(Self.maxInputCharacters))
+        guard !text.isEmpty else {
+            status = "Draw or type characters first"
+            return
+        }
+        guard !isLookingUp else { return }
+        guard let path = Bundle.main.path(forResource: "dictionary", ofType: "db") else {
+            status = "Dictionary missing — run scripts/fetch_dictionary.sh"
+            return
+        }
+
+        let previousStatus = status
+        isLookingUp = true
+        status = "Looking up…"
+        let database = DictionaryDatabase(path: path)
+        queue.async { [weak self] in
+            let session = LookupSession.build(sourceText: text, database: database)
+            #if DEBUG
+            NSLog("[HCCR-LOOKUP] text=%@ cards=%d", text, session.words.count)
+            for word in session.words {
+                NSLog("[HCCR-LOOKUP]   %@ known=%@ hits=%d suggestions=%d first=%@",
+                      word.text, word.isKnown ? "yes" : "no",
+                      word.entries.count, word.suggestions.count,
+                      word.entries.first?.definition ?? "-")
+            }
+            #endif
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isLookingUp = false
+                if session.words.isEmpty {
+                    self.status = "Nothing to look up in \"\(text)\""
+                } else {
+                    self.status = previousStatus
+                    self.lookupSession = session
+                }
+            }
+        }
+    }
+
     /// User tapped a candidate: put it in the text box and reset the canvas so
     /// the next character can be drawn immediately. The candidate row is *kept*
     /// so a mis-tapped card can still be corrected — a second tap on the same
@@ -113,6 +178,13 @@ final class RecognitionModel: ObservableObject {
             let end = typedText.index(start, offsetBy: last.text.count)
             typedText.replaceSubrange(start..<end, with: candidate.character)
         } else {
+            // Appending must respect the input cap. Swapping the character
+            // that is already in the box never grows the text, so it stays
+            // allowed even at the cap.
+            guard typedText.count < Self.maxInputCharacters else {
+                status = "Input capped at \(Self.maxInputCharacters) characters"
+                return
+            }
             offset = typedText.count
             typedText += candidate.character
         }
@@ -304,6 +376,20 @@ final class RecognitionModel: ObservableObject {
                            : "FAIL (re-selection appended or row lost)")
         }
     }
+
+    // MARK: - DEBUG self-test (launch argument "-HCCRALookupTest")
+
+    static let lookupTestArgument = "-HCCRALookupTest"
+
+    /// Sets a known two-word input and runs a real lookup (segmentation +
+    /// SQLite + results screen). Use with:
+    ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRALookupTest
+    /// and scrape the console for "[HCCR-LOOKUP]".
+    func runAutomatedLookupTest() {
+        typedText = "学习"
+        enforceInputLimit()
+        lookup()
+    }
 }
 
 struct ContentView: View {
@@ -351,6 +437,15 @@ struct ContentView: View {
         // be re-interpreted in a different coordinate space (and a stroke in
         // flight would be split across two geometries and land misaligned).
         .ignoresSafeArea(.keyboard)
+        // Cap the text box at maxInputCharacters no matter how it grows
+        // (typing, pasting — candidate taps are capped inside `select`).
+        .onChange(of: model.typedText) { _, _ in
+            model.enforceInputLimit()
+        }
+        // Dictionary results screen: word cards on top, matches below.
+        .fullScreenCover(item: $model.lookupSession) { session in
+            LookupResultView(session: session)
+        }
         .onAppear {
             #if DEBUG
             let arguments = ProcessInfo.processInfo.arguments
@@ -363,6 +458,12 @@ struct ContentView: View {
                 // Give GeometryReader time to publish the canvas size first.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     model.runAutomatedStrokeTest()
+                }
+            } else if arguments.contains(RecognitionModel.lookupTestArgument) {
+                // Real end-to-end lookup: segmentation + SQLite + results
+                // screen (scrape the console for "[HCCR-LOOKUP]").
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    model.runAutomatedLookupTest()
                 }
             } else if arguments.contains(Self.keyboardTestArgument) {
                 // Focus the text box (keyboard rises + dismiss chevron shows),
@@ -469,6 +570,16 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear text")
             }
+
+            // Input budget — the lookup screen shows one card per word, so
+            // the text box (and with it the card row) is capped at 8.
+            Text("\(model.typedText.count)/\(RecognitionModel.maxInputCharacters)")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(
+                    model.typedText.count >= RecognitionModel.maxInputCharacters
+                        ? Color.orange : Color.secondary)
+                .accessibilityLabel(
+                    "\(model.typedText.count) of \(RecognitionModel.maxInputCharacters) characters")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -598,13 +709,19 @@ struct ContentView: View {
             .buttonStyle(.bordered)
 
             Button {
-                model.recognizeSettled()
+                model.lookup()
             } label: {
-                Label("Recognize", systemImage: "sparkles")
-                    .frame(maxWidth: .infinity)
+                if model.isLookingUp {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Label("Look up", systemImage: "book")
+                        .frame(maxWidth: .infinity)
+                }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(model.collector.strokes.isEmpty || model.isRecognizing)
+            .disabled(model.isLookingUp
+                || model.typedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .frame(maxWidth: 520)
     }

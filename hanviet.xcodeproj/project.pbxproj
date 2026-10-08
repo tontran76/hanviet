@@ -9,12 +9,14 @@
 /* Begin PBXBuildFile section */
 		681383033075A9370055628F /* ncnn.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 681383013075A9370055628F /* ncnn.xcframework */; };
 		681383043075A9370055628F /* openmp.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 681383023075A9370055628F /* openmp.xcframework */; };
+		681383053075A9370055628F /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 681383063075A9370055628F /* libsqlite3.tbd */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		6813823F3075A9370055628F /* hanviet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = hanviet.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		681383013075A9370055628F /* ncnn.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = ncnn.xcframework; path = third_party/ncnn.xcframework; sourceTree = SOURCE_ROOT; };
 		681383023075A9370055628F /* openmp.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = openmp.xcframework; path = third_party/openmp.xcframework; sourceTree = SOURCE_ROOT; };
+		681383063075A9370055628F /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -31,6 +33,7 @@
 			files = (
 				681383033075A9370055628F /* ncnn.xcframework in Frameworks */,
 				681383043075A9370055628F /* openmp.xcframework in Frameworks */,
+				681383053075A9370055628F /* libsqlite3.tbd in Frameworks */,
 			);
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -43,6 +46,7 @@
 				681383013075A9370055628F /* ncnn.xcframework */,
 				681383023075A9370055628F /* openmp.xcframework */,
 				681382403075A9370055628F /* Products */,
+				6821908330774BBE00D0154C /* Recovered References */,
 			);
 			sourceTree = "<group>";
 		};
@@ -52,6 +56,14 @@
 				6813823F3075A9370055628F /* hanviet.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		6821908330774BBE00D0154C /* Recovered References */ = {
+			isa = PBXGroup;
+			children = (
+				681383063075A9370055628F /* libsqlite3.tbd */,
+			);
+			name = "Recovered References";
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
