@@ -29,6 +29,11 @@ struct Candidate: Identifiable, Hashable, Sendable {
 /// Owns the native engine and the async recognition pipeline.
 /// Default actor isolation for this target is MainActor (see build settings).
 final class RecognitionModel: ObservableObject {
+    /// Ink width in points. Used both when drawing the stroke on the canvas and
+    /// when rasterizing it for the model — the two must match so that what you
+    /// see is exactly what gets recognized. Change it in one place only.
+    static let strokeWidth: CGFloat = 14
+
     @Published var collector = StrokeCollector()
     @Published var candidates: [Candidate] = []
     @Published var latencyMs: Double?
@@ -40,6 +45,13 @@ final class RecognitionModel: ObservableObject {
     /// Content of the editable text box. Candidates are appended here when the
     /// user taps one; the field itself stays a plain, freely editable TextField.
     @Published var typedText: String = ""
+
+    /// Where the character most recently taken from the candidate row sits in
+    /// `typedText`, and what it was. While the same row is still on screen a
+    /// second tap *swaps* that character (the user changed their mind about the
+    /// card) instead of appending a second one. Reset whenever a new candidate
+    /// list arrives or the text is edited away from under it.
+    private var lastSelection: (offset: Int, text: String)?
 
     /// Logical canvas size, reported by ContentView's GeometryReader.
     var canvasSize: CGSize = .zero
@@ -70,10 +82,10 @@ final class RecognitionModel: ObservableObject {
 
     // MARK: - Actions
 
-    /// Clears the canvas only — the text box is left untouched.
+    /// Clears the canvas and the candidate row — the text box is left untouched.
     func clear() {
         collector.clear()
-        candidates = []
+        setCandidates([])
         latencyMs = nil
         preprocessMs = nil
         inferenceMs = nil
@@ -83,27 +95,59 @@ final class RecognitionModel: ObservableObject {
     /// Clears the text box only — the canvas is left untouched.
     func clearText() {
         typedText = ""
+        lastSelection = nil
     }
 
-    /// User tapped a candidate: append it to the text box and reset the canvas
-    /// (strokes + candidates) so the next character can be drawn immediately.
+    /// User tapped a candidate: put it in the text box and reset the canvas so
+    /// the next character can be drawn immediately. The candidate row is *kept*
+    /// so a mis-tapped card can still be corrected — a second tap on the same
+    /// row replaces the character just inserted instead of appending another.
     func select(_ candidate: Candidate) {
-        typedText += candidate.character
-        clear()
+        let offset: Int
+        if let last = lastSelection,
+           let current = typedSubstring(at: last.offset, count: last.text.count),
+           current == last.text {
+            // Same row, character untouched since: swap it in place.
+            offset = last.offset
+            let start = typedText.index(typedText.startIndex, offsetBy: offset)
+            let end = typedText.index(start, offsetBy: last.text.count)
+            typedText.replaceSubrange(start..<end, with: candidate.character)
+        } else {
+            offset = typedText.count
+            typedText += candidate.character
+        }
+        lastSelection = (offset, candidate.character)
+        // The ink has been consumed; the candidate row deliberately stays.
+        collector.clear()
+    }
+
+    /// Installs a fresh candidate row, dropping the re-selection bookkeeping of
+    /// the list it replaces.
+    private func setCandidates(_ newCandidates: [Candidate]) {
+        candidates = newCandidates
+        lastSelection = nil
+    }
+
+    /// The `count` characters of `typedText` starting at `offset`, or nil when
+    /// the text no longer reaches that far (edited away by the user).
+    private func typedSubstring(at offset: Int, count: Int) -> String? {
+        guard offset >= 0, count > 0, offset + count <= typedText.count else { return nil }
+        let start = typedText.index(typedText.startIndex, offsetBy: offset)
+        return String(typedText[start..<typedText.index(start, offsetBy: count)])
     }
 
     /// Called by DrawingCanvas after the debounce window elapses.
     func recognizeSettled() {
         guard let engine else { return }
         guard !collector.strokes.isEmpty else {
-            candidates = []
+            setCandidates([])
             latencyMs = nil
             status = "Draw a Chinese character"
             return
         }
         guard let image = CanvasRenderer.image(for: collector.strokes,
                                                size: canvasSize,
-                                               strokeWidth: 18) else {
+                                               strokeWidth: Self.strokeWidth) else {
             return
         }
 
@@ -153,7 +197,7 @@ final class RecognitionModel: ObservableObject {
         guard !collector.strokes.isEmpty else { return }
         guard outcome.success else {
             status = "Recognition failed"
-            candidates = []
+            setCandidates([])
             return
         }
         latencyMs = outcome.latencyMs
@@ -161,11 +205,11 @@ final class RecognitionModel: ObservableObject {
         inferenceMs = outcome.inferenceMs
 
         guard outcome.hasInk else {
-            candidates = []
+            setCandidates([])
             status = "Canvas is blank"
             return
         }
-        candidates = outcome.candidates
+        setCandidates(outcome.candidates)
         if let top = outcome.candidates.first {
             status = "Top result: \(top.character)"
         }
@@ -218,8 +262,10 @@ final class RecognitionModel: ObservableObject {
     static let autoSelectTestArgument = "-HCCRAutoSelectTest"
 
     /// Runs the stroke self-test, waits for the candidates to arrive, then
-    /// simulates the user tapping the top one. Asserts the character landed in
-    /// the text box and that the canvas + candidate row were reset. Use with:
+    /// simulates the user tapping cards. Asserts that the first tap lands the
+    /// character in the text box, clears the canvas and *keeps* the candidate
+    /// row — and that a second, different tap on that same row swaps the
+    /// character in place instead of appending a second one. Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRAutoSelectTest
     /// and scrape the console for "[HCCR-SELECT]".
     func runAutomatedSelectTest() {
@@ -235,15 +281,27 @@ final class RecognitionModel: ObservableObject {
                 return
             }
             let expected = top.character
+            let retainedCount = candidates.count
             select(top)
-            let pass = typedText == expected
+            let passFirst = typedText == expected
                 && collector.strokes.isEmpty
-                && candidates.isEmpty
-            NSLog("[HCCR-SELECT] expected=%@ typed=%@ strokes=%d candidates=%d -> %@",
+                && candidates.count == retainedCount
+            NSLog("[HCCR-SELECT] tap1 expected=%@ typed=%@ strokes=%d row=%d -> %@",
                   expected, typedText,
                   collector.strokes.count, candidates.count,
-                  pass ? "PASS (appended + canvas cleared)"
-                       : "FAIL (text box or canvas not updated)")
+                  passFirst ? "PASS (inserted, canvas cleared, row kept)"
+                            : "FAIL (text box, canvas or candidate row wrong)")
+
+            // A different card of the still-visible row must replace the
+            // character, not stack another one on top of it.
+            let second = candidates.first { $0.character != expected } ?? top
+            select(second)
+            let passSwap = typedText == second.character
+                && candidates.count == retainedCount
+            NSLog("[HCCR-SELECT] tap2 expected=%@ typed=%@ -> %@",
+                  second.character, typedText,
+                  passSwap ? "PASS (replaced in place, row kept)"
+                           : "FAIL (re-selection appended or row lost)")
         }
     }
 }
@@ -253,6 +311,18 @@ struct ContentView: View {
     /// Focus of the text box. While it is true the canvas is locked (see
     /// `DrawingCanvas.isLocked`): a tap only dismisses the keyboard.
     @FocusState private var textFocused: Bool
+
+    /// Measured width of the candidate cards (excluding the centering inset).
+    @State private var candidateRowWidth: CGFloat = 0
+    /// Measured width of the horizontal scroll view that hosts them.
+    @State private var candidateHostWidth: CGFloat = 0
+
+    /// Equal side insets that center the cards inside their host. Collapses to
+    /// zero when the row is too wide, so an overflowing row still scrolls from
+    /// the very edge instead of being pushed off screen.
+    private var candidateInset: CGFloat {
+        max(0, (candidateHostWidth - candidateRowWidth) / 2)
+    }
 
     #if DEBUG
     /// Launch argument for the keyboard focus self-test (see `onAppear`).
@@ -364,12 +434,13 @@ struct ContentView: View {
     /// Editable output text box: tapped candidates land here and the user can
     /// freely correct the result afterwards (normal TextField behaviour).
     /// The keyboard can be dismissed with the chevron button, the Return/done
-    /// key, by tapping the background, or simply by starting to draw.
+    /// key, by tapping the background, or by tapping the canvas (which is
+    /// locked while the keyboard is up).
     private var textInput: some View {
         HStack(spacing: 8) {
-            TextField("Recognized text — edit freely", text: $model.typedText)
+            TextField("Edit recognized text", text: $model.typedText)
                 .textFieldStyle(.plain)
-                .font(.title3)
+                .font(.system(size: 26))
                 .lineLimit(1)
                 .focused($textFocused)
                 .submitLabel(.done)
@@ -380,7 +451,7 @@ struct ContentView: View {
                     textFocused = false
                 } label: {
                     Image(systemName: "keyboard.chevron.compact.down")
-                        .font(.title3)
+                        .font(.title2)
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
@@ -392,7 +463,7 @@ struct ContentView: View {
                     model.clearText()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.title3)
+                        .font(.title2)
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
@@ -415,7 +486,7 @@ struct ContentView: View {
     private var canvas: some View {
         GeometryReader { geo in
             DrawingCanvas(collector: $model.collector,
-                          strokeWidth: 18,
+                          strokeWidth: RecognitionModel.strokeWidth,
                           onSettled: {
                               model.canvasSize = geo.size
                               model.recognizeSettled()
@@ -440,9 +511,12 @@ struct ContentView: View {
         .clipped()
     }
 
-    /// Single row of candidate cards — character over its percentage. Tapping
-    /// one appends it to the text box and clears the canvas. While there is
-    /// nothing to show, the status line (hint / error) takes the same place.
+    /// Single row of candidate cards — character over its percentage, centered
+    /// in the panel (or left-aligned when too wide to fit, in which case the
+    /// row scrolls). Tapping one puts it in the text box and clears the canvas,
+    /// but the row stays put so a different card can still be tapped (which
+    /// swaps the character). While there is nothing to show, the status line
+    /// takes the same place.
     private var resultPanel: some View {
         HStack(spacing: 10) {
             if model.isRecognizing {
@@ -458,21 +532,21 @@ struct ContentView: View {
                 Spacer(minLength: 0)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         ForEach(model.candidates) { candidate in
                             Button {
                                 model.select(candidate)
                             } label: {
                                 VStack(spacing: 8) {
                                     Text(candidate.character)
-                                        .font(.system(size: 30))
+                                        .font(.system(size: 34))
                                     Text(candidate.percentText)
                                         .font(.footnote.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                 }
                                 .foregroundStyle(.primary)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 14)
                                 .contentShape(RoundedRectangle(cornerRadius: 14))
                                 .background(
                                     RoundedRectangle(cornerRadius: 14)
@@ -483,8 +557,26 @@ struct ContentView: View {
                             .accessibilityLabel("\(candidate.character), \(candidate.percentText)")
                         }
                     }
+                    // Measure the cards *before* the centering inset is added,
+                    // so the inset itself can never change the measurement.
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { candidateRowWidth = geo.size.width }
+                                .onChange(of: geo.size.width) { _, w in candidateRowWidth = w }
+                        }
+                    )
+                    .padding(.horizontal, candidateInset)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                // …and measure the host to derive the inset from the two.
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { candidateHostWidth = geo.size.width }
+                            .onChange(of: geo.size.width) { _, w in candidateHostWidth = w }
+                    }
+                )
+                .frame(maxWidth: .infinity)
             }
         }
         .padding()
