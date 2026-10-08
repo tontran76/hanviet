@@ -10,6 +10,8 @@
 //         -> HandwrittenEngineWrapper.recognizeCharacter(from:)
 //            (UIImage -> gray -> preprocess.c -> NCNN -> softmax/top-k)
 //      -> hop back to MainActor -> publish candidates + latency (ms)
+//      -> user taps a candidate -> it is appended to the text box and the
+//         canvas is cleared, ready for the next character.
 //
 
 import Combine
@@ -34,6 +36,10 @@ final class RecognitionModel: ObservableObject {
     @Published var inferenceMs: Double?
     @Published var isRecognizing = false
     @Published var status: String = "Draw a Chinese character"
+
+    /// Content of the editable text box. Candidates are appended here when the
+    /// user taps one; the field itself stays a plain, freely editable TextField.
+    @Published var typedText: String = ""
 
     /// Logical canvas size, reported by ContentView's GeometryReader.
     var canvasSize: CGSize = .zero
@@ -64,6 +70,7 @@ final class RecognitionModel: ObservableObject {
 
     // MARK: - Actions
 
+    /// Clears the canvas only — the text box is left untouched.
     func clear() {
         collector.clear()
         candidates = []
@@ -71,6 +78,18 @@ final class RecognitionModel: ObservableObject {
         preprocessMs = nil
         inferenceMs = nil
         status = "Draw a Chinese character"
+    }
+
+    /// Clears the text box only — the canvas is left untouched.
+    func clearText() {
+        typedText = ""
+    }
+
+    /// User tapped a candidate: append it to the text box and reset the canvas
+    /// (strokes + candidates) so the next character can be drawn immediately.
+    func select(_ candidate: Candidate) {
+        typedText += candidate.character
+        clear()
     }
 
     /// Called by DrawingCanvas after the debounce window elapses.
@@ -128,6 +147,10 @@ final class RecognitionModel: ObservableObject {
 
     private func apply(_ outcome: Outcome) {
         isRecognizing = false
+        // The canvas may have been cleared while inference was in flight (the
+        // user picked a candidate, or hit Clear). Such a result is stale — drop
+        // it instead of repopulating the candidate row for an empty canvas.
+        guard !collector.strokes.isEmpty else { return }
         guard outcome.success else {
             status = "Recognition failed"
             candidates = []
@@ -189,27 +212,110 @@ final class RecognitionModel: ObservableObject {
 
         recognizeSettled()
     }
+
+    // MARK: - DEBUG self-test (launch argument "-HCCRAutoSelectTest")
+
+    static let autoSelectTestArgument = "-HCCRAutoSelectTest"
+
+    /// Runs the stroke self-test, waits for the candidates to arrive, then
+    /// simulates the user tapping the top one. Asserts the character landed in
+    /// the text box and that the canvas + candidate row were reset. Use with:
+    ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRAutoSelectTest
+    /// and scrape the console for "[HCCR-SELECT]".
+    func runAutomatedSelectTest() {
+        runAutomatedStrokeTest()
+
+        Task { @MainActor in
+            // Inference is normally done in < 5 ms; allow up to 5 s of slack.
+            for _ in 0..<50 where candidates.isEmpty {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard let top = candidates.first else {
+                NSLog("[HCCR-SELECT] FAIL (no candidates to select)")
+                return
+            }
+            let expected = top.character
+            select(top)
+            let pass = typedText == expected
+                && collector.strokes.isEmpty
+                && candidates.isEmpty
+            NSLog("[HCCR-SELECT] expected=%@ typed=%@ strokes=%d candidates=%d -> %@",
+                  expected, typedText,
+                  collector.strokes.count, candidates.count,
+                  pass ? "PASS (appended + canvas cleared)"
+                       : "FAIL (text box or canvas not updated)")
+        }
+    }
 }
 
 struct ContentView: View {
     @StateObject private var model = RecognitionModel()
+    /// Focus of the text box. While it is true the canvas is locked (see
+    /// `DrawingCanvas.isLocked`): a tap only dismisses the keyboard.
+    @FocusState private var textFocused: Bool
+
+    #if DEBUG
+    /// Launch argument for the keyboard focus self-test (see `onAppear`).
+    static let keyboardTestArgument = "-HCCRKeyboardTest"
+    #endif
 
     var body: some View {
         VStack(spacing: 16) {
             header
+            textInput
             canvas
             resultPanel
             Spacer(minLength: 0)
             controls
         }
         .padding()
-        .background(Color(.systemGroupedBackground))
+        .background(
+            // Tap anywhere outside the text box (header, gaps, empty space)
+            // dismisses the keyboard. Lives in the background layer so it can
+            // never steal a tap from the TextField, the buttons or the canvas.
+            Color(.systemGroupedBackground)
+                .onTapGesture { textFocused = false }
+        )
+        // Keep the layout independent of the keyboard: showing or hiding it must
+        // never resize the square canvas, otherwise already-drawn strokes would
+        // be re-interpreted in a different coordinate space (and a stroke in
+        // flight would be split across two geometries and land misaligned).
+        .ignoresSafeArea(.keyboard)
         .onAppear {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains(RecognitionModel.autoTestArgument) {
+            let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains(RecognitionModel.autoSelectTestArgument) {
+                // Give GeometryReader time to publish the canvas size first.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    model.runAutomatedSelectTest()
+                }
+            } else if arguments.contains(RecognitionModel.autoTestArgument) {
                 // Give GeometryReader time to publish the canvas size first.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     model.runAutomatedStrokeTest()
+                }
+            } else if arguments.contains(Self.keyboardTestArgument) {
+                // Focus the text box (keyboard rises + dismiss chevron shows),
+                // then resign it. The canvas size must be identical at all three
+                // samples — that is the regression test for keyboard-driven
+                // canvas resizes. Screenshot at ~2 s (locked) / ~6 s (unlocked).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    NSLog("[HCCR-KEYBOARD] canvas before focus: %.1f x %.1f",
+                          model.canvasSize.width, model.canvasSize.height)
+                    textFocused = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        NSLog("[HCCR-KEYBOARD] after focus -> focused=%@ canvas: %.1f x %.1f",
+                              textFocused ? "yes" : "no",
+                              model.canvasSize.width, model.canvasSize.height)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                        textFocused = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            NSLog("[HCCR-KEYBOARD] after resign -> focused=%@ canvas: %.1f x %.1f",
+                                  textFocused ? "yes" : "no",
+                                  model.canvasSize.width, model.canvasSize.height)
+                        }
+                    }
                 }
             }
             #endif
@@ -255,6 +361,57 @@ struct ContentView: View {
         }
     }
 
+    /// Editable output text box: tapped candidates land here and the user can
+    /// freely correct the result afterwards (normal TextField behaviour).
+    /// The keyboard can be dismissed with the chevron button, the Return/done
+    /// key, by tapping the background, or simply by starting to draw.
+    private var textInput: some View {
+        HStack(spacing: 8) {
+            TextField("Recognized text — edit freely", text: $model.typedText)
+                .textFieldStyle(.plain)
+                .font(.title3)
+                .lineLimit(1)
+                .focused($textFocused)
+                .submitLabel(.done)
+                .onSubmit { textFocused = false }
+
+            if textFocused {
+                Button {
+                    textFocused = false
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss keyboard")
+            }
+
+            if !model.typedText.isEmpty {
+                Button {
+                    model.clearText()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear text")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 520)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(.systemBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color(.separator), lineWidth: 1)
+        )
+    }
+
     private var canvas: some View {
         GeometryReader { geo in
             DrawingCanvas(collector: $model.collector,
@@ -262,7 +419,9 @@ struct ContentView: View {
                           onSettled: {
                               model.canvasSize = geo.size
                               model.recognizeSettled()
-                          })
+                          },
+                          isLocked: textFocused,
+                          onRequestUnlock: { textFocused = false })
             .contentShape(Rectangle())
             .onAppear { model.canvasSize = geo.size }
             .onChange(of: geo.size) { _, newSize in model.canvasSize = newSize }
@@ -281,45 +440,51 @@ struct ContentView: View {
         .clipped()
     }
 
+    /// Single row of candidate cards — character over its percentage. Tapping
+    /// one appends it to the text box and clears the canvas. While there is
+    /// nothing to show, the status line (hint / error) takes the same place.
     private var resultPanel: some View {
-        VStack(spacing: 12) {
-            HStack(alignment: .center, spacing: 20) {
-                Text(model.candidates.first?.character ?? "?")
-                    .font(.system(size: 84, weight: .regular))
-                    .frame(width: 110, height: 110)
-                    .background(RoundedRectangle(cornerRadius: 16).fill(Color(.tertiarySystemBackground)))
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(model.status)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    if model.isRecognizing {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-                Spacer()
+        HStack(spacing: 10) {
+            if model.isRecognizing {
+                ProgressView()
+                    .controlSize(.small)
             }
 
-            if !model.candidates.isEmpty {
+            if model.candidates.isEmpty {
+                Text(model.status)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(model.candidates) { candidate in
-                            VStack(spacing: 4) {
-                                Text(candidate.character)
-                                    .font(.title2)
-                                Text(candidate.percentText)
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                            Button {
+                                model.select(candidate)
+                            } label: {
+                                VStack(spacing: 8) {
+                                    Text(candidate.character)
+                                        .font(.system(size: 30))
+                                    Text(candidate.percentText)
+                                        .font(.footnote.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .contentShape(RoundedRectangle(cornerRadius: 14))
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14)
+                                        .fill(Color(.secondarySystemBackground))
+                                )
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .fill(Color(.secondarySystemBackground))
-                            )
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(candidate.character), \(candidate.percentText)")
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding()

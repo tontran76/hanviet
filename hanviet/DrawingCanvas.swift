@@ -9,6 +9,10 @@
 //  * On touch-lift a debounce timer (200 ms) fires `onSettled`, which lets
 //    ContentView rasterize the strokes to a `UIImage` and dispatch inference
 //    to a background queue — the UI never blocks on the model.
+//  * While `isLocked` (the text box owns the keyboard) touches do not create
+//    strokes: the first touch only asks the owner to dismiss the keyboard, and
+//    the whole gesture is swallowed. No stroke can therefore ever span a
+//    keyboard-driven resize of the canvas.
 //  * `CanvasRenderer.image(for:size:)` reproduces exactly what the user sees
 //    (white paper, black round-cap strokes) for the native preprocessing.
 //
@@ -75,9 +79,19 @@ struct DrawingCanvas: View {
     var strokeWidth: CGFloat = 18
     /// Invoked ~200 ms after the finger lifts (debounced) — start inference here.
     var onSettled: () -> Void = {}
+    /// True while the text box owns the keyboard. Touches are then swallowed by
+    /// `onRequestUnlock` instead of being recorded, so a stroke can never span
+    /// a keyboard-driven layout change (which would put its later points in a
+    /// different coordinate space and land it in the wrong place).
+    var isLocked: Bool = false
+    /// Asked exactly once per locked touch: the owner should resign focus.
+    var onRequestUnlock: () -> Void = {}
 
     /// Debounce task, restarted on every touch-lift.
     @State private var debounce: Task<Void, Never>?
+    /// Set on the first touch of a locked gesture and cleared when it lifts, so
+    /// the rest of *that* gesture stays swallowed even after focus is resigned.
+    @State private var unlockTapActive = false
 
     private let debounceNanoseconds: UInt64 = 200_000_000  // 0.2 s
 
@@ -89,7 +103,27 @@ struct DrawingCanvas: View {
             }
         }
         .gesture(dragGesture)
+        .overlay {
+            if isLocked {
+                lockOverlay
+            }
+        }
         .accessibilityLabel("Handwriting canvas")
+    }
+
+    /// Shown while the keyboard is up: explains why drawing is paused.
+    /// `allowsHitTesting` keeps every touch flowing to the Canvas underneath.
+    private var lockOverlay: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "keyboard.chevron.compact.down")
+                .font(.title)
+            Text("Tap to dismiss the keyboard")
+                .font(.subheadline)
+        }
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground).opacity(0.65))
+        .allowsHitTesting(false)
     }
 
     // MARK: - Input
@@ -97,6 +131,15 @@ struct DrawingCanvas: View {
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
+                if unlockTapActive || isLocked {
+                    // Locked: never record a point. Ask for the keyboard to go
+                    // away on the first touch, then swallow the whole gesture.
+                    if !unlockTapActive {
+                        unlockTapActive = true
+                        onRequestUnlock()
+                    }
+                    return
+                }
                 // Note: no "isDrawing" flag here — StrokeCollector decides
                 // stroke separation by active-stroke ID, so the first point of
                 // a new touch always opens a new stroke (never extends the
@@ -105,6 +148,9 @@ struct DrawingCanvas: View {
                 collector.add(value.location)
             }
             .onEnded { _ in
+                let wasUnlockTap = unlockTapActive
+                unlockTapActive = false
+                guard !wasUnlockTap, !isLocked else { return }
                 collector.endStroke()
                 scheduleSettled()
             }
