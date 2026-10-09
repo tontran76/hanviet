@@ -291,7 +291,7 @@ private struct HanBox: View {
             animationBox(character, isPlaying: focus == characterID)
         } else {
             Text(text)
-                .font(.title2.weight(.semibold))
+                .font(.title.weight(.semibold))
         }
     }
 
@@ -332,7 +332,7 @@ private struct HanBox: View {
                             // size: dense traditional strokes (發, 髮,
                             // 學習) need the room to stay comfortable.
                             Text(entry.traditional)
-                                .font(.title2.weight(.semibold))
+                                .font(.title.weight(.semibold))
                         }
                         Text(Pinyin.display(entry.pinyin))
                             .font(.body.weight(.semibold))
