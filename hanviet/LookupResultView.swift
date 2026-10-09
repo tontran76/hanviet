@@ -328,8 +328,11 @@ private struct HanBox: View {
                         // off the row.
                         if !entry.traditional.isEmpty,
                            entry.traditional != entry.simplified {
+                            // At the header's size, not the row's body
+                            // size: dense traditional strokes (發, 髮,
+                            // 學習) need the room to stay comfortable.
                             Text(entry.traditional)
-                                .font(.body.weight(.semibold))
+                                .font(.title2.weight(.semibold))
                         }
                         Text(Pinyin.display(entry.pinyin))
                             .font(.body.weight(.semibold))
