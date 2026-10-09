@@ -9,7 +9,9 @@
 //    * Top: horizontally scrolling word cards — one per segmented piece of
 //      the input, badged with its match count (or "no entry"). Tapping a
 //      card only changes the selection: every card's results were resolved
-//      up front in LookupSession.build, so switching is instant.
+//      up front in LookupSession.build, so switching is instant. The whole
+//      section (cards and divider) is skipped when the input segments into
+//      a single word — there would be nothing to switch between.
 //    * Below: everything as identical "meanings boxes" — a header line
 //      with the looked-up text, then one row per reading: that entry's
 //      traditional headword when it differs from the simplified spelling
@@ -49,8 +51,12 @@ struct LookupResultView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                wordCards
-                Divider()
+                // One segmented word means one card: the row and its
+                // divider would only push the results down.
+                if session.words.count > 1 {
+                    wordCards
+                    Divider()
+                }
                 matchArea
             }
             .navigationTitle(session.sourceText)
@@ -285,7 +291,7 @@ private struct HanBox: View {
             animationBox(character, isPlaying: focus == characterID)
         } else {
             Text(text)
-                .font(.title3.weight(.semibold))
+                .font(.title2.weight(.semibold))
         }
     }
 
@@ -323,13 +329,13 @@ private struct HanBox: View {
                         if !entry.traditional.isEmpty,
                            entry.traditional != entry.simplified {
                             Text(entry.traditional)
-                                .font(.subheadline.weight(.semibold))
+                                .font(.body.weight(.semibold))
                         }
                         Text(Pinyin.display(entry.pinyin))
-                            .font(.subheadline.weight(.semibold))
+                            .font(.body.weight(.semibold))
                     }
                     Text(entry.definition)
-                        .font(.footnote)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
