@@ -3,12 +3,73 @@
 //  hanviet
 //
 //  Everything the lookup screen needs, precomputed once on the background
-//  queue: the input split into word cards, each card's exact matches, and a
+//  queue: the input split into word cards, each card's exact matches, a
 //  per-character reading list (the input character as header over one
-//  traditional-headword + pinyin + definition row per pronunciation).
+//  pinyin + Hán-Việt + definition row per pronunciation), each character's
+//  most frequent dictionary words, already resolved, and the rule that
+//  places a box's traditional spellings (`TraditionalForms`).
 //
 
 import Foundation
+
+/// Where a box's traditional spellings go — the rule the results screen lays
+/// its headers and its reading rows out by. It lives here rather than in the
+/// view because it is a statement about the `entries`, not about SwiftUI.
+///
+/// One simplified headword can map to several traditional forms (发 reads 發
+/// in its fa1 row and 髮 in its fa4 row; 790 of CVDICT's 10,995 single
+/// characters do), while a box has exactly one header line. So the entry
+/// list decides:
+///
+///   * **one form** (学习 → 學習, 学 → 學): `shared` — the box shows it once,
+///     at the header's trailing corner, and no reading row repeats it;
+///   * **several forms** (发 → 發 vs 髮): `isPerReading` — each reading row
+///     carries its own form, pushed to the box's trailing edge, because no
+///     single form could stand for all of them;
+///   * **nothing beyond the header's own text** (中 → 中, or an input already
+///     typed traditionally, 龜 → 龜): neither, so no spelling is shown twice.
+nonisolated struct TraditionalForms: Hashable, Sendable {
+    /// The distinct traditional spellings on offer, in database order.
+    let values: [String]
+
+    /// - Parameters:
+    ///   - entries: the box's entries, in database order.
+    ///   - shownAs: the spelling the box's header already shows (the
+    ///     looked-up text). A form equal to it is not a second spelling, so
+    ///     it is dropped.
+    init(_ entries: [DictEntry], shownAs: String) {
+        var seen: Set<String> = []
+        var values: [String] = []
+        for entry in entries
+        where !entry.traditional.isEmpty && entry.traditional != shownAs {
+            if seen.insert(entry.traditional).inserted {
+                values.append(entry.traditional)
+            }
+        }
+        self.values = values
+    }
+
+    /// The one form every entry agrees on: the header's trailing corner.
+    var shared: String? {
+        values.count == 1 ? values[0] : nil
+    }
+
+    /// `true` when the entries disagree, so every reading row carries its own
+    /// form instead of the header carrying one for all of them.
+    var isPerReading: Bool {
+        values.count > 1
+    }
+}
+
+/// One frequent word listed under a character box. Resolved up front like
+/// everything else, so expanding the list is pure UI and never blocks.
+nonisolated struct PhraseWord: Identifiable, Hashable, Sendable {
+    let id = UUID()
+    /// The word as CVDICT spells it (simplified).
+    let text: String
+    /// Exact matches (`DictionaryDatabase.entries(matching:)`), DB order.
+    let entries: [DictEntry]
+}
 
 /// One han character of a card, with every CVDICT entry for that character.
 nonisolated struct WordCharacter: Identifiable, Hashable, Sendable {
@@ -21,6 +82,9 @@ nonisolated struct WordCharacter: Identifiable, Hashable, Sendable {
     let text: String
     /// One row per pronunciation, in DB order; empty = no entry at all.
     let entries: [DictEntry]
+    /// This character's most frequent CVDICT words, most frequent first —
+    /// the list the box expands. Empty when the frequency list has none.
+    let phrases: [PhraseWord]
 }
 
 /// One card of the lookup screen: a segmented piece of the input plus its
@@ -62,13 +126,24 @@ nonisolated struct LookupSession: Identifiable, Hashable, Sendable {
 
     /// One box per han character of the segment, each resolved against both
     /// Han columns (latin runs stay one card without boxes — punctuation is
-    /// already gone by the time we get here).
+    /// already gone by the time we get here). Each character also gets its
+    /// frequent-word list, resolved here so the box can expand without
+    /// touching the database.
     private static func characters(of text: String,
                                    database: DictionaryDatabase) -> [WordCharacter] {
         text.compactMap { character -> WordCharacter? in
             guard Segmenter.isHan(character) else { return nil }
             let entries = database.entries(matching: String(character))
-            return WordCharacter(text: String(character), entries: entries)
+            // The lists are keyed by the simplified spelling (a traditional
+            // input character resolves through its entry's `simplified`);
+            // fall back to the input character when nothing matched at all.
+            let key = entries.first?.simplified ?? String(character)
+            let phrases = database.phrases(for: key).map { word in
+                PhraseWord(text: word, entries: database.entries(matching: word))
+            }
+            return WordCharacter(text: String(character),
+                                 entries: entries,
+                                 phrases: phrases)
         }
     }
 }

@@ -22,17 +22,15 @@ hanviet/
 │   ├── Segmenter.swift             # input -> dictionary word cards (hybrid:
 │   │                                #   NLTokenizer boundaries + CVDICT repair)
 │   ├── DictionaryDatabase.swift    # read-only SQLite over dictionary.db
-│   ├── HanVietStore.swift          # read-only SQLite over hanviet.db
 │   ├── StrokeDataStore.swift       # read-only SQLite over stroke_data.db
-│   ├── LookupSession.swift         # cards + matches + character readings
+│   ├── LookupSession.swift         # cards + matches + readings + frequent words
 │   ├── LookupResultView.swift      # Layer 1: dictionary results screen
 │   ├── Pinyin.swift                # "xue2 xi2" -> "xué xí"
 │   ├── Dictionary/
-│   │   └── dictionary.db           # CVDICT (15 MB, committed, see 3.6)
+│   │   └── dictionary.db           # CVDICT + Hán-Việt + word freq (17 MB,
+│   │                                #   committed, see 3.6 and 3.8)
 │   ├── StrokeData/
 │   │   └── stroke_data.db          # stroke order (37 MB, committed, see 3.7)
-│   ├── HanVietData/
-│   │   └── hanviet.db              # Hán-Việt readings (400 KB, committed, see 3.8)
 │   ├── Native/
 │   │   ├── preprocess.c/.h         # VERBATIM copy of src/cpp/ (zero drift)
 │   │   ├── HandwrittenEngine.hpp/.cpp   # Layer 3: NCNN runner
@@ -45,12 +43,10 @@ hanviet/
 │   ├── ncnn.xcframework            # ncnn-20260526-apple.zip (CPU-only)
 │   └── openmp.xcframework          # required: ncnn references omp_* symbols
 ├── scripts/fetch_ncnn.sh           # downloads/unzips both xcframeworks
-├── scripts/fetch_dictionary.sh     # refreshes CVDICT dictionary.db (see 3.6)
-├── scripts/gen_sqlite.py           # CVDICT.u8 -> dictionary.db generator
+├── scripts/fetch_dictionary.sh     # refreshes dictionary.db (see 3.6)
+├── scripts/gen_sqlite.py           # CVDICT + hanviet.csv + word freq -> db
 ├── scripts/fetch_stroke_data.sh    # refreshes stroke_data.db (see 3.7)
 ├── scripts/gen_stroke_db.py        # hanzi-writer-data -> stroke_data.db
-├── scripts/fetch_hanviet.sh        # refreshes hanviet.db (see 3.8)
-├── scripts/gen_hanviet_sqlite.py   # hanviet.csv -> hanviet.db generator
 ├── scripts/native_smoke.sh         # host-side end-to-end model test
 ├── scripts/segmenter_test.sh       # host-side segmentation + pinyin test
 ├── scripts/stroke_data_test.sh     # bundled stroke database test (host)
@@ -146,8 +142,10 @@ At runtime they are resolved with `Bundle.main.path(forResource:ofType:)`
 
 ### 3.6 Dictionary (CVDICT SQLite)
 
-The lookup flow queries the CVDICT Hán-Việt dictionary (122,596 entries)
-from a 15 MB SQLite file bundled as a resource.
+The lookup flow queries a single SQLite file: `entries` holds the 122,596
+CVDICT rows plus each row's Hán-Việt readings and, on single-character rows,
+that character's most frequent words (see 3.8). One table, one database — a
+lookup never opens a second file or derives a reading at runtime.
 
 | Object | Value |
 |---|---|
@@ -159,22 +157,30 @@ Swift accesses it with `import SQLite3` (SDK Clang module) — the explicit
 
 `dictionary.db` is **committed** to this repo (like `model.ncnn.bin`): a
 fresh clone builds with no Python and no network. The script below exists to
-*refresh* it when upstream CVDICT publishes new entries:
+*refresh* it when any of the three upstream sources changes:
 
 ```bash
 scripts/fetch_dictionary.sh            # no-op while the db is present
-scripts/fetch_dictionary.sh --update   # re-download CVDICT.u8 + regenerate
+scripts/fetch_dictionary.sh --update   # re-download every source + rebuild
+scripts/fetch_dictionary.sh --update --dir ~/git/CVDICT   # local CVDICT.u8
 ```
 
-* Generator: `scripts/gen_sqlite.py` (parameterized copy of the script
-  written in the CVDICT repo) — `CVDICT.u8` -> `entries` table plus the
+* Generator: `scripts/gen_sqlite.py <CVDICT.u8> <hanviet.csv> <word-freq.txt>
+  <out.db>` — folds all three sources into the `entries` table plus the
   `idx_simplified` / `idx_traditional` indexes that back
   `DictionaryDatabase`'s exact lookups and prefix range scans.
-* `CVDICT.u8` comes from `--dir <path>/CVDICT.u8` (or the `CVDICT_DIR`
-  environment variable) when a local CVDICT checkout is supplied — handy for
-  testing an upstream fix before it lands on GitHub; otherwise from
-  `https://raw.githubusercontent.com/ph0ngp/CVDICT/main/CVDICT.u8`, cached
-  in the gitignored `third_party/CVDICT/` (`CVDICT_URL` overrides).
+* Sources and the columns they fill, each with an environment override:
+  * `traditional`, `simplified`, `pinyin`, `definition` ← `CVDICT.u8`
+    (`--dir` / `CVDICT_DIR` / `CVDICT_URL`);
+  * `hanviet` ← `hanviet.csv` (`HANVIET_CSV` / `HANVIET_URL`);
+  * `phrases` ← the BCC multi-domain word-frequency list (`WORD_FREQ_FILE` /
+    `WORD_FREQ_URL`).
+* `CVDICT.u8` comes from a local checkout when `--dir <path>` (or
+  `CVDICT_DIR`) is supplied — handy for testing an upstream fix before it
+  lands on GitHub; otherwise from
+  `https://raw.githubusercontent.com/ph0ngp/CVDICT/main/CVDICT.u8`. All
+  downloads are cached in the gitignored `third_party/` (`CVDICT/`,
+  `hanviet-wordlist/`, `bcc-word-freq/`).
 * Regeneration writes `dictionary.db.tmp` and renames it into place, so a
   failed run can never leave a half-written database in the tree.
 * Known data quirk: upstream line 67267 (`澳洲廣播電臺`, double `[[` in the
@@ -212,12 +218,17 @@ Runtime behaviour lives in `StrokeAnimationBox` (`hanviet/LookupResultView.swift
   replacing the header text. Exactly one box per header, drawing the
   input character: a simplified character can map to 2–5 traditional
   forms (790 of 10,995 single-character keys in CVDICT), so a second
-  "traditional" box could only ever show one arbitrary variant. The
-  traditional spelling lives on the reading rows instead — one headword
-  per entry when it differs from the simplified spelling (发 reads 發 in
-  one row, 髮 in the next). Words and latin text keep the text header
-  (the looked-up text; readings render underneath as full-width rows).
-  Focus drives the boxes exclusively, one at a time
+  "traditional" box could only ever show one arbitrary variant. Words and
+  latin text keep the text header (the looked-up text; readings render
+  underneath as full-width rows).
+* Where a box shows its traditional spellings is decided by
+  `TraditionalForms` (`hanviet/LookupSession.swift`, host-tested): the one
+  form the entries agree on (学习 → 學習, 学 → 學) is shown once, at the
+  header's trailing corner, and no reading row repeats it; forms that
+  differ per reading (发 → 發 in its fa1 row, 髮 in its fa4 row) stay on
+  those rows, pushed to the box's trailing edge; a spelling the header
+  already shows (中 → 中, or an input typed traditionally) is shown
+  nowhere. Focus drives the boxes exclusively, one at a time
   (`CharacterBoxList` owns it): tap a box to focus it and replay its
   strokes on a loop in bright orange (with an orange ring), tap again —
   or let another box / a word card take focus — to stop; stopping
@@ -249,50 +260,56 @@ scripts/fetch_stroke_data.sh --update   # re-download + regenerate
 * Resolution order in `StrokeAnimationBox.charDataLoader`: bundled db →
   CDN (only characters the bundle lacks) → idle system-font glyph.
 * DEBUG-only `-HCCRStrokeTest` focuses the first character's animation box
-  for scripted screenshot runs (pair with `-HCCRALookupTest`), and
+  for scripted screenshot runs (pair with `-HCCRALookupTest`, which cycles
+  学习 → 学 → 发 at 8 s each — the three results layouts), and
   `-HCCRStrokeOffline` forbids the CDN step so those runs prove the bundle
   alone drives the animation.
 
-### 3.8 Hán-Việt reading list (hanviet.db)
+### 3.8 Hán-Việt readings + frequent words (columns in `entries`)
 
-Every reading row can show the Sino-Vietnamese pronunciation next to the
-pinyin (`學習 xué xí · học tập`) because the app bundles a second, much
-smaller SQLite file:
+Two per-row extras are precomputed by `scripts/gen_sqlite.py`, so the app
+resolves both with the same query that fetches the headword:
 
-| Object | Value |
-|---|---|
-| `hanviet/HanVietData/hanviet.db` | `hanviet(char, pinyin, reading)` — 11,530 readings from 11,213 source rows, ~400 KB, in the synchronized root group (copied to the bundle root) |
-| `HanVietStore` | read-only point lookups: one throwaway connection + one indexed row per reading, the same pattern as `DictionaryDatabase` |
+| Column | Contents | Consumed by |
+|---|---|---|
+| `hanviet` | the entry's Sino-Vietnamese syllables, one per character, `U+001F`-joined (empty = none) | `DictionaryDatabase.fetch`, shown as `學習 xué xí · học tập` |
+| `phrases` | single-character rows only: the ten most frequent multi-character CVDICT words containing that character, `U+001F`-joined, most frequent first | `DictionaryDatabase.phrases(for:)` → `WordCharacter.phrases` |
 
-Data: [`ph0ngp/hanviet-pinyin-wordlist`](https://github.com/ph0ngp/hanviet-pinyin-wordlist)
-(**MIT**, © 2024 Phong Phan) — a list of Chinese → Sino-Vietnamese readings
-keyed by *traditional* character + numbered pinyin, precisely so the right
-Hán-Việt sound can be picked per reading (中 `zhong1` → trung vs `zhong4`
-→ trúng). Sources cited upstream: Hán Nôm dictionary, Trần Văn Chánh,
-Nguyễn Quốc Hùng, Thiều Chửu, CC-CEDICT.
+Hán-Việt data: [`ph0ngp/hanviet-pinyin-wordlist`](https://github.com/ph0ngp/hanviet-pinyin-wordlist)
+(**MIT**, © 2024 Phong Phan) — Chinese → Sino-Vietnamese readings keyed by
+*traditional* character + numbered pinyin, precisely so the right Hán-Việt
+sound can be picked per reading (中 `zhong1` → trung vs `zhong4` → trúng).
+Sources cited upstream: Hán Nôm dictionary, Trần Văn Chánh, Nguyễn Quốc Hùng,
+Thiều Chửu, CC-CEDICT.
 
-```bash
-scripts/fetch_hanviet.sh            # no-op while the db is present
-scripts/fetch_hanviet.sh --update   # re-download hanviet.csv + regenerate
-```
-
-* Generator: `scripts/gen_hanviet_sqlite.py` — parses the CSV's Python-list
-  `hanviet` column (`['trung']`, `['phật', 'phất']`, `[]` = no reading) and
-  normalizes pinyin exactly like `HanVietStore.normalize` (lowercase, the
-  trailing neutral-tone digit stripped). Rows with pinyin `*` mean "always
-  reads this way" (一 → nhất) and are only consulted when the character has
-  no row at all for the requested pinyin.
-* The CSV is cached in the gitignored `third_party/hanviet-wordlist/`
-  (`HANVIET_CSV` / `HANVIET_URL` override source and location).
-* Lookup lives in `DictionaryDatabase.attachingHanViet(to:)`: the headword's
-  characters are zipped with its pinyin syllables, **all-or-nothing** —
-  a word only gets readings when every character resolves, so a partial
-  join can never read as a wrong word (学习 must show "học tập", never just
-  "học"). Syllable-count mismatches (兛 `shi2 ke4`) and non-Han headwords
-  get none.
-* The db is optional: `DictionaryDatabase(path:hanvietPath:)` accepts `nil`
-  and entries then carry an empty `hanviet`, so the UI shows the pinyin
-  alone — degradation, not failure.
+* The CSV's Python-list `hanviet` column (`['trung']`, `['phật', 'phất']`,
+  `[]` = no reading) is parsed at build time; pinyin is normalized exactly
+  like the retired `HanVietStore.normalize` (lowercase, the trailing
+  neutral-tone digit stripped). Rows with pinyin `*` mean "always reads this
+  way" (一 → nhất) and are consulted only when the character has no row at all
+  for the requested pinyin.
+* The join is **all-or-nothing**, character by character: the headword's
+  *traditional* characters are zipped with its pinyin syllables and the word
+  gets readings only when every one resolves, so a partial join can never
+  read as a wrong word (学习 must show "học tập", never just "học").
+  Syllable-count mismatches (兛 `shi2 ke4`) and non-Han headwords get none.
+  Zipping the traditional spelling is what lets 龟 `gui1` resolve to quy
+  through 龜 — a simplified-only key could not.
+* Frequent words: the BCC/BLCU multi-domain corpus list (`token,count`, one
+  simplified word per line, most frequent first, cached in the gitignored
+  `third_party/bcc-word-freq/`) is filtered to multi-character words that
+  exist in CVDICT, then the top ten per character are kept with a bounded
+  heap per character. Every listed word therefore resolves, so its row can
+  always be rendered. The lists ride on the character's own `entries` rows, so
+  a traditional input character finds them through its entry's `simplified`
+  spelling (and a character with no single-character row simply has no list).
+* Both values are joined with `U+001F` (unit separator) inside their TEXT
+  column; `DictionaryDatabase.listField` splits them back out.
+* UI: each character box shows the first three words and expands to all ten
+  on tap (`HanBox.collapsedPhraseCount`). The words arrive resolved on
+  `WordCharacter.phrases`, so expanding is pure view state and never blocks;
+  tapping the box's animation square still drives the stroke animation, and
+  tapping anywhere else in the box toggles the list.
 
 ## 4. Optional CMake equivalent
 
@@ -330,13 +347,17 @@ scripts/stroke_data_test.sh       # bundled stroke database contents (host)
 ```
 
 `scripts/segmenter_test.sh` compiles the production `Segmenter.swift`,
-`Pinyin.swift`, `DictionaryDatabase.swift`, `HanVietStore.swift` and
-`LookupSession.swift` unchanged; with `hanviet/Dictionary/dictionary.db`
-present it also exercises real CVDICT lookups (exact match on both Han
-columns, prefix scans, and the full `LookupSession.build` pipeline), and
-with `hanviet/HanVietData/hanviet.db` present the Hán-Việt readings too
-(wildcard vs exact rows, tone-differentiated readings, the all-or-nothing
-word join). Segmentation is the hybrid design:
+`Pinyin.swift`, `DictionaryDatabase.swift` and `LookupSession.swift`
+unchanged; with `hanviet/Dictionary/dictionary.db` present it also exercises
+real CVDICT lookups (exact match on both Han columns, prefix scans, and the
+full `LookupSession.build` pipeline), the precomputed Hán-Việt readings
+(tone-differentiated readings, the all-or-nothing word join, the
+syllable-count refusal), the frequent-word lists (`phrases(for:)` order
+and limit, every listed word resolving, the same list riding on
+`WordCharacter.phrases`) and the traditional-form layout rule
+(`TraditionalForms`: one agreeing form → the header's corner, 发's 發/髮 →
+per reading row, a form the header already shows → nowhere — against
+synthetic entries and against real ones). Segmentation is the hybrid design:
 NLTokenizer (zh-Hans) proposes boundaries, forward maximum matching against
 the CVDICT key set repairs them, so every card maps to a real entry.
 

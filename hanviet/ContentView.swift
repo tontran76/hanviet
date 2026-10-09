@@ -138,11 +138,7 @@ final class RecognitionModel: ObservableObject {
         let previousStatus = status
         isLookingUp = true
         status = "Looking up…"
-        // hanviet.db is optional: without it the reading rows show pinyin
-        // alone (see DictionaryDatabase).
-        let database = DictionaryDatabase(
-            path: path,
-            hanvietPath: Bundle.main.path(forResource: "hanviet", ofType: "db"))
+        let database = DictionaryDatabase(path: path)
         queue.async { [weak self] in
             let session = LookupSession.build(sourceText: text, database: database)
             #if DEBUG
@@ -387,29 +383,38 @@ final class RecognitionModel: ObservableObject {
 
     /// Sets a known two-word input and runs a real lookup (segmentation +
     /// SQLite + results screen), then a single-character lookup — the two
-    /// results-screen layouts (meanings box + Characters header vs. the
-    /// lone character box). Combine with `-HCCRStrokeTest` to focus the
-    /// first character box automatically (its stroke animation autoplays).
-    /// Use with:
+    /// results-screen layouts (meanings box + Characters header vs. the lone
+    /// character box) — and finally a character whose entries disagree on
+    /// their traditional form (发 → 發 / 髮), which is the per-reading-row
+    /// layout. Combine with `-HCCRStrokeTest` to focus the first character
+    /// box automatically (its stroke animation autoplays). Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRALookupTest
-    /// and scrape the console for "[HCCR-LOOKUP]".
+    /// and scrape the console for "[HCCR-LOOKUP]". Each phase stays on
+    /// screen for 8 s, in that order, for scripted screenshots.
     func runAutomatedLookupTest() {
-        typedText = "学习"
-        enforceInputLimit()
-        lookup()
+        showLookupResult(of: "学习")
 
         Task { @MainActor in
             // Wait for the first session, leave it on screen long enough to
-            // inspect, then swap to the single-character case.
+            // inspect, then swap to the next case.
             for _ in 0..<50 where lookupSession == nil {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
-            lookupSession = nil
-            typedText = "学"
-            enforceInputLimit()
-            lookup()
+            for text in ["学", "发"] {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                showLookupResult(of: text)
+            }
         }
+    }
+
+    /// Points the app at `text` and looks it up — the DEBUG helper behind
+    /// `runAutomatedLookupTest` (clearing the session first so the results
+    /// cover swaps rather than being reused).
+    private func showLookupResult(of text: String) {
+        lookupSession = nil
+        typedText = text
+        enforceInputLimit()
+        lookup()
     }
 }
 

@@ -3,10 +3,11 @@
 //  hanviet (host-side unit test — not shipped with the app)
 //
 //  Compiles the production hanviet/Segmenter.swift, hanviet/Pinyin.swift,
-//  hanviet/DictionaryDatabase.swift, hanviet/HanVietStore.swift and
-//  hanviet/LookupSession.swift unchanged and verifies segmentation,
-//  tone-mark conversion and — when dictionary.db / hanviet.db are present —
-//  real CVDICT queries and Hán-Việt readings.
+//  hanviet/DictionaryDatabase.swift and hanviet/LookupSession.swift
+//  unchanged and verifies segmentation, tone-mark conversion, the rule that
+//  places a box's traditional spellings (TraditionalForms) and — when
+//  dictionary.db is present — real CVDICT queries, the Hán-Việt readings
+//  and the frequent-word lists that same table carries.
 //  Run with: scripts/segmenter_test.sh
 //
 
@@ -37,13 +38,10 @@ struct SegmenterTest {
     ]
 
     static func main() {
-        // Positional args: [0] dictionary.db, [1] hanviet.db — either may
-        // be an empty string (missing database).
+        // Positional arg: [0] dictionary.db — may be an empty string.
         let arguments = Array(CommandLine.arguments.dropFirst())
         let dbPath: String? = (arguments.indices.contains(0)
             && !arguments[0].isEmpty) ? arguments[0] : nil
-        let hanvietPath: String? = (arguments.indices.contains(1)
-            && !arguments[1].isEmpty) ? arguments[1] : nil
 
         // ---------------------------------------------------------------
         print("1) Exact dictionary words stay a single card (both paths)")
@@ -125,7 +123,7 @@ struct SegmenterTest {
         print("8) Real CVDICT queries (dictionary.db)")
         // ---------------------------------------------------------------
         if let path = dbPath, FileManager.default.fileExists(atPath: path) {
-            let database = DictionaryDatabase(path: path, hanvietPath: hanvietPath)
+            let database = DictionaryDatabase(path: path)
             let keys = database.words(maxLength: Segmenter.maxWordLength)
             expect(keys.count > 100_000, "word list loaded (got \(keys.count) keys)")
             expect(keys.contains("学习") && keys.contains("學習"),
@@ -165,71 +163,138 @@ struct SegmenterTest {
         }
 
         // ---------------------------------------------------------------
-        print("9) Hán-Việt readings (hanviet.db)")
+        print("9) Hán-Việt readings + frequent words (dictionary.db)")
         // ---------------------------------------------------------------
-        if let hanvietPath, FileManager.default.fileExists(atPath: hanvietPath) {
-            let hanViet = HanVietStore(path: hanvietPath)
+        if let path = dbPath, FileManager.default.fileExists(atPath: path) {
+            // Both extras are precomputed into the entries table
+            // (scripts/gen_sqlite.py): the app opens one database, so these
+            // assertions go through DictionaryDatabase exactly like the UI.
+            let database = DictionaryDatabase(path: path)
 
-            // Store-level: exact rows, wildcard rows, normalization.
-            expect(hanViet.readings(for: "學", pinyin: "xue2") == ["học"],
-                   "學 xue2 -> [học] (wildcard)")
-            expect(hanViet.readings(for: "習", pinyin: "xi2") == ["tập"],
-                   "習 xi2 -> [tập] (wildcard)")
-            expect(hanViet.readings(for: "習", pinyin: "Xi2") == ["tập"],
-                   "pinyin normalized before lookup (got \(hanViet.readings(for: "習", pinyin: "Xi2")))")
-            expect(hanViet.readings(for: "中", pinyin: "zhong1") == ["trung"],
-                   "中 zhong1 -> [trung]")
-            expect(hanViet.readings(for: "中", pinyin: "zhong4") == ["trúng"],
-                   "中 zhong4 -> [trúng] (tone decides the reading)")
-            expect(hanViet.readings(for: "一", pinyin: "yi1") == ["nhất"],
-                   "一 yi1 -> [nhất] (wildcard)")
-            expect(hanViet.readings(for: "好", pinyin: "hao3") == ["hảo"],
-                   "好 hao3 -> [hảo] (exact row)")
-            expect(hanViet.readings(for: "龟", pinyin: "gui1").isEmpty,
-                   "simplified-only key -> no reading")
-            expect(HanVietStore.normalize("le5") == "le"
-                   && HanVietStore.normalize("Zhong1") == "zhong1"
-                   && HanVietStore.normalize("nu:3") == "nu:3",
-                   "normalize: lowercase + neutral-tone digit stripped")
+            // Entry-level: the headword's traditional characters zipped with
+            // its pinyin syllables, one slot per character, all-or-nothing.
+            let word = database.entries(matching: "学习").first
+            expect(word?.hanviet == ["học", "tập"],
+                   "学习 xue2 xi2 -> [học, tập] (got \(word?.hanviet ?? []))")
+            expect(database.entries(matching: "学").first?.hanviet == ["học"],
+                   "学 xue2 -> [học] (got \(database.entries(matching: "学").first?.hanviet ?? []))")
 
-            // Entry-level: DictEntry.hanviet filled by DictionaryDatabase.
-            if let path = dbPath, FileManager.default.fileExists(atPath: path) {
-                let database = DictionaryDatabase(path: path,
-                                                  hanvietPath: hanvietPath)
-                let word = database.entries(matching: "学习").first
-                expect(word?.hanviet == ["học", "tập"],
-                       "word 學習 xue2 xi2 -> [học, tập] (got \(word?.hanviet ?? []))")
-                expect(database.entries(matching: "学").first?.hanviet == ["học"],
-                       "single 學 xue2 -> [học] (got \(database.entries(matching: "学").first?.hanviet ?? []))")
+            // The tone picks the reading (中 zhong1 -> trung, zhong4 -> trúng).
+            let zhong = database.entries(matching: "中")
+            expect(zhong.contains { $0.hanviet == ["trung"] },
+                   "中 zhong1 row carries [trung]")
+            expect(zhong.contains { $0.hanviet == ["trúng"] },
+                   "中 zhong4 row carries [trúng]")
 
-                let zhong = database.entries(matching: "中")
-                expect(zhong.contains { $0.hanviet == ["trung"] },
-                       "中 zhong1 row carries [trung]")
-                expect(zhong.contains { $0.hanviet == ["trúng"] },
-                       "中 zhong4 row carries [trúng]")
+            // Readings come from the traditional headword, so a simplified
+            // spelling resolves through it too (龟 -> 龜 gui1 -> quy).
+            expect(database.entries(matching: "龟").first?.hanviet == ["quy"],
+                   "龟 gui1 -> [quy] via traditional 龜 (got \(database.entries(matching: "龟").first?.hanviet ?? []))")
 
-                // 兛's pinyin is two syllables for one character — the
-                // syllable count must refuse to guess.
-                let mismatched = database.entries(matching: "兛")
-                expect(!mismatched.isEmpty
-                       && mismatched.allSatisfy { $0.hanviet.isEmpty },
-                       "syllable-count mismatch -> no readings")
+            // 兛's pinyin is two syllables for one character — the syllable
+            // count must refuse to guess.
+            let mismatched = database.entries(matching: "兛")
+            expect(!mismatched.isEmpty
+                   && mismatched.allSatisfy { $0.hanviet.isEmpty },
+                   "syllable-count mismatch -> no readings")
 
-                let session = LookupSession.build(sourceText: "学习中国",
-                                                  database: database)
-                let china = session.words.last?.entries.first
-                expect(china?.hanviet == ["trung", "quốc"],
-                       "word 中國 Zhong1 guo2 -> [trung, quốc] (got \(china?.hanviet ?? []))")
+            let session = LookupSession.build(sourceText: "学习中国",
+                                              database: database)
+            let china = session.words.last?.entries.first
+            expect(china?.hanviet == ["trung", "quốc"],
+                   "中国 Zhong1 guo2 -> [trung, quốc] (got \(china?.hanviet ?? []))")
 
-                let withoutHanViet = DictionaryDatabase(path: path)
-                expect(withoutHanViet.entries(matching: "学习").first?
-                        .hanviet.isEmpty ?? false,
-                       "hanviet.db optional -> empty readings, pinyin alone")
-            } else {
-                print("  skip- dictionary.db not supplied — store-only run")
-            }
+            // -----------------------------------------------------------
+            print("10) Frequent words per character (dictionary.db)")
+            // -----------------------------------------------------------
+            let top = database.phrases(for: "学")
+            expect(top.count == 10,
+                   "学 carries a ten-word list (got \(top.count))")
+            expect(top.first == "学生" && top.contains("学习"),
+                   "学's list leads with 学生 and includes 学习 (got \(top))")
+            expect(database.phrases(for: "学", limit: 3) == Array(top.prefix(3)),
+                   "limit truncates the list (got \(database.phrases(for: "学", limit: 3)))")
+            expect(database.phrases(for: "龘").isEmpty,
+                   "a character with no listed words -> empty list")
+            expect(database.phrases(for: "").isEmpty,
+                   "empty character -> empty list")
+            expect(top.allSatisfy { !database.entries(matching: $0).isEmpty },
+                   "every listed word resolves, so each row can be shown")
+            expect(top.allSatisfy { $0.count > 1 },
+                   "the list holds multi-character words only")
+
+            // The character breakdown carries the same list, pre-resolved.
+            let characters = session.words.first?.characters ?? []
+            expect(characters.first?.phrases.map(\.text) == top,
+                   "学's box carries the same ten words (got \(characters.first?.phrases.map(\.text) ?? []))")
+            expect(characters.first?.phrases.first?.entries.first != nil,
+                   "listed words arrive pre-resolved (no lookup on tap)")
         } else {
-            print("  skip- hanviet.db not supplied (scripts/fetch_hanviet.sh)")
+            print("  skip- dictionary.db not supplied — readings/frequent-word run skipped")
+        }
+
+        // ---------------------------------------------------------------
+        print("11) Traditional forms: header corner vs per-reading rows")
+        // ---------------------------------------------------------------
+        // `TraditionalForms` (LookupSession.swift) decides where a box puts
+        // its traditional spellings: the one form the entries agree on rides
+        // the header's trailing corner, forms that differ per reading ride
+        // their own rows, and a spelling the header already shows is never
+        // repeated.
+        func entry(_ traditional: String, _ simplified: String) -> DictEntry {
+            DictEntry(id: 0, traditional: traditional, simplified: simplified,
+                      pinyin: "", definition: "", hanviet: [])
+        }
+
+        let agreeing = TraditionalForms(
+            [entry("學", "学"), entry("學", "学")], shownAs: "学")
+        expect(agreeing.shared == "學" && !agreeing.isPerReading,
+               "entries agreeing on one form -> the header carries it (got \(agreeing.shared ?? "-"))")
+
+        let disagreeing = TraditionalForms(
+            [entry("發", "发"), entry("髮", "发")], shownAs: "发")
+        expect(disagreeing.shared == nil && disagreeing.isPerReading,
+               "entries disagreeing -> every row carries its own (got \(disagreeing.values))")
+
+        let identical = TraditionalForms([entry("中", "中")], shownAs: "中")
+        expect(identical.values.isEmpty && identical.shared == nil
+               && !identical.isPerReading,
+               "a form equal to the header's own text -> nothing shown")
+
+        let typedTraditionally = TraditionalForms(
+            [entry("學習", "学习")], shownAs: "學習")
+        expect(typedTraditionally.values.isEmpty,
+               "input already typed traditionally -> no duplicate (got \(typedTraditionally.values))")
+
+        let noEntries = TraditionalForms([], shownAs: "发")
+        expect(noEntries.values.isEmpty && noEntries.shared == nil,
+               "no entries -> nothing shown")
+
+        if let path = dbPath, FileManager.default.fileExists(atPath: path) {
+            let database = DictionaryDatabase(path: path)
+
+            let word = TraditionalForms(database.entries(matching: "学习"),
+                                        shownAs: "学习")
+            expect(word.shared == "學習" && !word.isPerReading,
+                   "学习 -> 學習 at the header's corner (got \(word.shared ?? "-"))")
+
+            let fa = TraditionalForms(database.entries(matching: "发"),
+                                      shownAs: "发")
+            expect(fa.shared == nil && fa.isPerReading
+                   && Set(fa.values) == Set(["發", "髮"]),
+                   "发 -> 發/髮 on their own rows (got \(fa.values))")
+
+            let zhong = TraditionalForms(database.entries(matching: "中"),
+                                         shownAs: "中")
+            expect(zhong.values.isEmpty,
+                   "中 -> its entries are spelled simplified already (got \(zhong.values))")
+
+            let traditionalInput = TraditionalForms(
+                database.entries(matching: "龜"), shownAs: "龜")
+            expect(traditionalInput.values.isEmpty,
+                   "龜 input resolves through 龟 with no duplicate (got \(traditionalInput.values))")
+        } else {
+            print("  skip- dictionary.db not supplied — real-data rule checks skipped")
         }
 
         if failures > 0 {

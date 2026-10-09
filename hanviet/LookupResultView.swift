@@ -13,10 +13,13 @@
 //      section (cards and divider) is skipped when the input segments into
 //      a single word — there would be nothing to switch between.
 //    * Below: everything as identical "meanings boxes" — a header line
-//      with the looked-up text, then one row per reading: that entry's
-//      traditional headword when it differs from the simplified spelling
-//      (发 reads 發 in one row and 髮 in the next), the pinyin, and the
-//      definition. First the selected word's own entries, then (under a
+//      with the looked-up text, then one row per reading: the pinyin, the
+//      Hán-Việt reading and the definition. Traditional spellings are laid
+//      out by `TraditionalForms`: the single form the entries agree on
+//      (学习 → 學習) rides the header's trailing corner and never repeats
+//      itself on a row, while forms that differ per reading (发 → 發 in its
+//      fa1 row, 髮 in its fa4 row) stay on those rows, pushed to the box's
+//      trailing edge. First the selected word's own entries, then (under a
 //      "Characters" header) one box per character of the word. A
 //      one-character word *is* its own character box, so for those the
 //      meanings list and the header are skipped entirely.
@@ -24,9 +27,13 @@
 //      stroke-order animation box (hanziwriter-swift) drawing the input
 //      character itself. Exactly one box: a simplified character can map
 //      to 2–5 traditional forms (790 of 10,995 in CVDICT), so a second
-//      "traditional" box could only ever show one arbitrary variant —
-//      the reading rows carry every entry's own traditional headword
-//      instead. Focus drives the boxes, exclusively and one at a time:
+//      "traditional" box could only ever show one arbitrary variant — the
+//      header's corner or the reading rows carry them instead, by the rule
+//      above. A character box also lists that character's most frequent
+//      dictionary words — the top few visible, the rest revealed by tapping
+//      the box (the animation square keeps its own tap) — so compounds can
+//      be explored without typing them. Focus drives the boxes,
+//      exclusively and one at a time:
 //      tapping a box focuses it and starts its looping animation (orange
 //      strokes over a gray outline, with an orange ring), tapping it
 //      again — or anything else taking focus, like another box or a word
@@ -221,6 +228,7 @@ private struct CharacterBoxList: View {
             HanBox(
                 text: character.text,
                 entries: character.entries,
+                phrases: character.phrases,
                 characterID: character.id,
                 focus: focus,
                 onFocus: { focus = focus == character.id ? nil : character.id })
@@ -242,16 +250,32 @@ private struct CharacterBoxList: View {
 /// For a single Han character the header's text is replaced by one
 /// stroke-order animation box (hanziwriter-swift) drawing the input
 /// character itself — never a second box for the traditional form: a
-/// simplified character can map to several traditional ones, so the
-/// variants belong on the reading rows (one headword per entry), where
-/// none of them is arbitrarily picked. Focus (owned by `CharacterBoxList`)
-/// drives the box: a focused box plays its strokes, an unfocused one
-/// shows the idle glyph.
+/// simplified character can map to several traditional ones, so
+/// `TraditionalForms` decides where they go — the one form the entries
+/// share at the header's trailing corner, forms that differ per reading on
+/// their own rows. Focus (owned by `CharacterBoxList`) drives the box: a
+/// focused box plays its strokes, an unfocused one shows the idle glyph.
+///
+/// A single Han character box also carries that character's most frequent
+/// dictionary words: the top few stay visible and tapping the box anywhere
+/// but the animation square (which keeps its own tap) expands the full
+/// list and collapses it again. The words arrive resolved on
+/// `WordCharacter`, so toggling is pure view state.
 private struct HanBox: View {
     /// The looked-up text: the header line's content, and the character
     /// the animation box draws.
     let text: String
     let entries: [DictEntry]
+    /// The character's most frequent dictionary words, most frequent first
+    /// (see `WordCharacter.phrases`); empty for word-level boxes.
+    var phrases: [PhraseWord] = []
+
+    /// How many words the collapsed list shows — enough to be useful at a
+    /// glance, short enough to keep the box compact.
+    private static let collapsedPhraseCount = 3
+
+    /// Expansion state of the frequent-words list.
+    @State private var isExpanded = false
 
     /// Identity of the character this box breaks down; nil for the
     /// word-level box, which never has an animation box.
@@ -272,9 +296,27 @@ private struct HanBox: View {
     }
 
     var body: some View {
+        // The entries' traditional spellings, resolved once: the header's
+        // trailing corner shows the one form they agree on, and the reading
+        // rows take over when they disagree (see `TraditionalForms`).
+        let forms = TraditionalForms(entries, shownAs: text)
         VStack(alignment: .leading, spacing: 8) {
-            header
-            readings
+            header(sharing: forms.shared)
+            // Everything below the header toggles the word list. The header
+            // is deliberately excluded: for a single Han character it is the
+            // animation square, which owns its own tap, so the two gestures
+            // can never fight over one touch.
+            VStack(alignment: .leading, spacing: 8) {
+                ReadingRows(entries: entries,
+                            shownAs: text,
+                            showsTraditional: forms.isPerReading)
+                if !phrases.isEmpty {
+                    phraseList
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { toggleExpanded() }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -285,13 +327,43 @@ private struct HanBox: View {
     }
 
     /// Animation-box header for single Han characters (see the type
-    /// comment) — the plain text header everywhere else.
-    @ViewBuilder private var header: some View {
+    /// comment) — the plain text header everywhere else. Either way the line
+    /// ends at the box's trailing corner with the box's one shared
+    /// traditional spelling, when its entries have one.
+    @ViewBuilder private func header(sharing traditional: String?) -> some View {
         if let character = animatableCharacter, let characterID {
-            animationBox(character, isPlaying: focus == characterID)
+            headerLine(alignment: .center, sharing: traditional) {
+                animationBox(character, isPlaying: focus == characterID)
+            }
         } else {
-            Text(text)
-                .font(.title.weight(.semibold))
+            headerLine(sharing: traditional) {
+                Text(text)
+                    .font(.title.weight(.semibold))
+            }
+        }
+    }
+
+    /// One header line: `content` on the left and, when every entry agreed on
+    /// a single traditional spelling, that spelling pushed to the trailing
+    /// corner. It keeps the header's size (dense traditional strokes need
+    /// the room) but stays secondary: the corner is the headword's
+    /// counterpart, not a second headword.
+    private func headerLine<Content: View>(
+        alignment: VerticalAlignment = .firstTextBaseline,
+        sharing traditional: String?,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(alignment: alignment, spacing: 8) {
+            content()
+            if let traditional {
+                Spacer(minLength: 8)
+                Text(traditional)
+                    .font(.title.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .accessibilityLabel("Traditional form \(traditional)")
+            }
         }
     }
 
@@ -312,7 +384,79 @@ private struct HanBox: View {
             .accessibilityHint("Plays the stroke animation. Tap again to stop.")
     }
 
-    @ViewBuilder private var readings: some View {
+    /// The frequent-word list: a Divider and a small header (the tap target
+    /// is the whole content area — see `body`), then up to
+    /// `collapsedPhraseCount` words until expanded, each resolved exactly
+    /// like a meanings box.
+    private var phraseList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            HStack(spacing: 6) {
+                Text("Frequent words")
+                    .font(.subheadline.weight(.semibold))
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(visiblePhrases) { phrase in
+                phraseRow(phrase)
+            }
+            if phrases.count > Self.collapsedPhraseCount {
+                Text(isExpanded
+                     ? "Tap to show fewer"
+                     : "Tap to show all \(phrases.count)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var visiblePhrases: [PhraseWord] {
+        isExpanded ? phrases
+                   : Array(phrases.prefix(Self.collapsedPhraseCount))
+    }
+
+    /// One frequent word: a mini meanings box, laid out by exactly the rules
+    /// the box around it follows — the word's own entries decide where its
+    /// traditional spelling goes.
+    private func phraseRow(_ phrase: PhraseWord) -> some View {
+        let forms = TraditionalForms(phrase.entries, shownAs: phrase.text)
+        return VStack(alignment: .leading, spacing: 4) {
+            headerLine(sharing: forms.shared) {
+                Text(phrase.text)
+                    .font(.title)
+            }
+            ReadingRows(entries: phrase.entries,
+                        shownAs: phrase.text,
+                        showsTraditional: forms.isPerReading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func toggleExpanded() {
+        guard !phrases.isEmpty else { return }
+        withAnimation(.snappy) { isExpanded.toggle() }
+    }
+}
+
+/// The reading rows shared by meanings boxes and frequent-word rows: one row
+/// per pronunciation — the pinyin and the Hán-Việt reading over the
+/// definition — plus, when the box's entries disagree about it (发: 發 in its
+/// fa1 row, 髮 in its fa4 row), that entry's own traditional headword, pushed
+/// to the box's trailing edge. A note stands in when nothing matched.
+private struct ReadingRows: View {
+    let entries: [DictEntry]
+    /// The spelling the box's header already shows (the looked-up text): a
+    /// row never repeats it, and it is what `TraditionalForms` measures the
+    /// entries against.
+    let shownAs: String
+    /// `TraditionalForms.isPerReading` — the entries disagree on their
+    /// traditional spelling, so each row carries its own form at the box's
+    /// trailing edge. When they agree, the box shows that one form in its
+    /// header instead and the rows leave it out.
+    var showsTraditional = false
+
+    var body: some View {
         if entries.isEmpty {
             Text("No pinyin entry in CVDICT")
                 .font(.footnote)
@@ -321,19 +465,6 @@ private struct HanBox: View {
             ForEach(entries) { entry in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        // The entry's own traditional spelling — its only
-                        // unambiguous home: one simplified character can
-                        // map to several traditional forms (發 vs 髮 for
-                        // 发), one per reading. Identical spellings stay
-                        // off the row.
-                        if !entry.traditional.isEmpty,
-                           entry.traditional != entry.simplified {
-                            // At the header's size, not the row's body
-                            // size: dense traditional strokes (發, 髮,
-                            // 學習) need the room to stay comfortable.
-                            Text(entry.traditional)
-                                .font(.title.weight(.semibold))
-                        }
                         Text(Pinyin.display(entry.pinyin))
                             .font(.body.weight(.semibold))
                         // Sino-Vietnamese reading for this headword's
@@ -348,6 +479,21 @@ private struct HanBox: View {
                             Text("· " + entry.hanviet.joined(separator: " "))
                                 .font(.body)
                                 .foregroundStyle(.secondary)
+                        }
+                        // The entry's own traditional spelling, when the
+                        // forms differ per reading — its only unambiguous
+                        // home (發 vs 髮 for 发), pushed to the box's
+                        // trailing edge so the pinyin column stays flush
+                        // left down the box. At the header's size, not the
+                        // row's body size: dense traditional strokes need
+                        // the room to stay comfortable.
+                        if showsTraditional,
+                           !entry.traditional.isEmpty,
+                           entry.traditional != shownAs {
+                            Spacer(minLength: 8)
+                            Text(entry.traditional)
+                                .font(.title.weight(.semibold))
+                                .accessibilityLabel("Traditional form \(entry.traditional)")
                         }
                     }
                     Text(entry.definition)

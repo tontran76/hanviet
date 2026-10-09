@@ -2,12 +2,14 @@
 //  DictionaryDatabase.swift
 //  hanviet
 //
-//  Read-only SQLite access to the two databases shipped in the app bundle:
-//  the CVDICT dictionary (hanviet/Dictionary/dictionary.db, installed by
-//  scripts/fetch_dictionary.sh) and the Hán-Việt reading list
-//  (hanviet/HanVietData/hanviet.db, installed by scripts/fetch_hanviet.sh).
-//  The second one is optional: without it entries come back with an empty
-//  `hanviet` and the UI simply shows the pinyin alone.
+//  Read-only SQLite access to the dictionary shipped in the app bundle
+//  (hanviet/Dictionary/dictionary.db, installed by
+//  scripts/fetch_dictionary.sh). One `entries` table carries everything the
+//  lookup screen needs: CVDICT headwords and definitions, each entry's
+//  Hán-Việt readings, and — on single-character rows — that character's most
+//  frequent dictionary words. Both extras are precomputed at build time
+//  (scripts/gen_sqlite.py), so a lookup is one query against one database and
+//  no reading list has to be opened per character.
 //
 //  Threading contract:
 //    * `DictionaryDatabase` is a Sendable value type holding nothing but
@@ -22,8 +24,7 @@
 import Foundation
 import SQLite3
 
-/// One row of the CVDICT `entries` table, with its Hán-Việt readings
-/// attached (see `DictionaryDatabase`).
+/// One row of the CVDICT `entries` table, Hán-Việt readings included.
 nonisolated struct DictEntry: Identifiable, Hashable, Sendable {
     let id: Int64
     let traditional: String
@@ -33,23 +34,19 @@ nonisolated struct DictEntry: Identifiable, Hashable, Sendable {
     let pinyin: String
     let definition: String
     /// Hán-Việt readings aligned with `pinyin`'s syllables, one element per
-    /// character (学习 -> ["học", "tập"]). Empty when hanviet.db is absent,
-    /// the headword's characters are not all Han, the syllable count does
-    /// not match, or the word list has no reading.
+    /// character (学习 -> ["học", "tập"]). Precomputed into the `hanviet`
+    /// column at build time; empty when the headword's characters are not
+    /// all Han, the syllable count does not match, or the word list has no
+    /// reading for one of the characters.
     let hanviet: [String]
 }
 
-/// Thin, stateless facade over dictionary.db (+ optional hanviet.db).
+/// Thin, stateless facade over dictionary.db.
 nonisolated struct DictionaryDatabase: Sendable {
     let path: String
 
-    /// Hán-Việt lookups; nil when hanviet.db is not bundled — entries then
-    /// come back with an empty `hanviet` and the UI shows pinyin alone.
-    private let hanViet: HanVietStore?
-
-    init(path: String, hanvietPath: String? = nil) {
+    init(path: String) {
         self.path = path
-        self.hanViet = hanvietPath.map(HanVietStore.init(path:))
     }
 
     // MARK: - Queries
@@ -57,8 +54,7 @@ nonisolated struct DictionaryDatabase: Sendable {
     /// Exact matches for `word`, looked up in *both* Han columns (the model's
     /// charset is simplified, but the text box is freely editable, so a
     /// traditional spelling must resolve too). Deduplicated by row id,
-    /// simplified hits first. Hán-Việt readings are attached (see
-    /// `attachingHanViet(to:)`).
+    /// simplified hits first. Hán-Việt readings ride along in the row.
     func entries(matching word: String) -> [DictEntry] {
         guard !word.isEmpty else { return [] }
         var seen: Set<Int64> = []
@@ -67,11 +63,11 @@ nonisolated struct DictionaryDatabase: Sendable {
         // user input into SQL text (values are bound as parameters).
         for column in ["simplified", "traditional"] {
             let rows = fetch(
-                "SELECT id, traditional, simplified, pinyin, definition "
-                + "FROM entries WHERE \(column) = ?",
+                "SELECT id, traditional, simplified, pinyin, definition, "
+                + "hanviet FROM entries WHERE \(column) = ?",
                 bindings: [word])
             for row in rows where seen.insert(row.id).inserted {
-                result.append(attachingHanViet(to: row))
+                result.append(row)
             }
         }
         return result
@@ -86,42 +82,33 @@ nonisolated struct DictionaryDatabase: Sendable {
         // idx_traditional instead of scanning the table.
         let upper = prefix + "\u{10FFFF}"
         return fetch(
-            "SELECT id, traditional, simplified, pinyin, definition "
-            + "FROM entries WHERE simplified >= ? AND simplified < ? "
+            "SELECT id, traditional, simplified, pinyin, definition, "
+            + "hanviet FROM entries "
+            + "WHERE simplified >= ? AND simplified < ? "
             + "UNION ALL "
-            + "SELECT id, traditional, simplified, pinyin, definition "
-            + "FROM entries WHERE traditional >= ? AND traditional < ? "
+            + "SELECT id, traditional, simplified, pinyin, definition, "
+            + "hanviet FROM entries "
+            + "WHERE traditional >= ? AND traditional < ? "
             + "LIMIT ?",
             bindings: [prefix, upper, prefix, upper, String(limit)])
-            .map(attachingHanViet)
     }
 
-    // MARK: - Hán-Việt
+    // MARK: - Frequent words
 
-    /// Joins the headword's characters with its pinyin syllables — one
-    /// syllable per character is the CVDICT norm (學習 / "xue2 xi2"). The
-    /// join is all-or-nothing: a word only gets readings when *every*
-    /// character resolves, so a partial join can never read as a wrong
-    /// word (学习 must show "học tập", never just "học").
-    private func attachingHanViet(to entry: DictEntry) -> DictEntry {
-        guard let hanViet else { return entry }
-        let characters = Array(entry.traditional)
-        let syllables = entry.pinyin.split(separator: " ").map(String.init)
-        guard !characters.isEmpty,
-              characters.count == syllables.count,
-              characters.allSatisfy(Segmenter.isHan) else { return entry }
-        var readings: [String] = []
-        for (character, syllable) in zip(characters, syllables) {
-            let perCharacter = hanViet.readings(for: String(character),
-                                                pinyin: syllable)
-            guard !perCharacter.isEmpty else { return entry }
-            // A character with several readings for one pinyin (乀 fu2 ->
-            // "phật, phất") keeps them together as its slot's value.
-            readings.append(perCharacter.joined(separator: ", "))
+    /// The character's most frequent dictionary words, most frequent first —
+    /// the list a character box expands. Empty when the character has none.
+    /// One query: the list is precomputed per character onto its
+    /// single-character rows (see scripts/gen_sqlite.py), so expanding a box
+    /// never blocks on a frequency scan.
+    func phrases(for character: String, limit: Int = 10) -> [String] {
+        guard !character.isEmpty else { return [] }
+        var words: [String] = []
+        walk("SELECT phrases FROM entries WHERE simplified = ? "
+             + "AND phrases != '' LIMIT 1",
+             bindings: [character]) { stmt in
+            words = listField(stmt, 0)
         }
-        return DictEntry(id: entry.id, traditional: entry.traditional,
-                         simplified: entry.simplified, pinyin: entry.pinyin,
-                         definition: entry.definition, hanviet: readings)
+        return Array(words.prefix(limit))
     }
 
     /// Every dictionary key short enough for the segmenter's match window.
@@ -144,6 +131,18 @@ nonisolated struct DictionaryDatabase: Sendable {
     /// SQLITE_TRANSIENT tells SQLite to copy the bytes immediately, so the
     /// Swift string's buffer may go away as soon as bind returns.
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    /// U+001F joins the list fields a TEXT column packs — Hán-Việt syllables
+    /// in `hanviet`, the word list in `phrases` (scripts/gen_sqlite.py uses
+    /// the same separator).
+    private static let fieldSeparator: Character = "\u{1F}"
+
+    /// Splits one U+001F-packed TEXT column into its fields ([] when empty).
+    private func listField(_ stmt: OpaquePointer, _ index: Int32) -> [String] {
+        let column = columnText(stmt, index)
+        guard !column.isEmpty else { return [] }
+        return column.split(separator: Self.fieldSeparator).map(String.init)
+    }
 
     /// Opens a throwaway read-only connection, runs `sql` with `bindings`,
     /// and hands every result row to `row`. Everything is finalized and the
@@ -184,7 +183,7 @@ nonisolated struct DictionaryDatabase: Sendable {
                 simplified: columnText(stmt, 2),
                 pinyin: columnText(stmt, 3),
                 definition: columnText(stmt, 4),
-                hanviet: []))
+                hanviet: listField(stmt, 5)))
         }
         return rows
     }
