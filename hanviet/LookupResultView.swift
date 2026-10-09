@@ -465,7 +465,7 @@ private struct ReadingRows: View {
             ForEach(entries) { entry in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(Pinyin.display(entry.pinyin))
+                        Text(entry.pinyin)
                             .font(.body.weight(.semibold))
                         // Sino-Vietnamese reading for this headword's
                         // pinyin (học for 學, trung vs trúng for 中's

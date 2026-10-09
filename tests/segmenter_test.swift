@@ -2,12 +2,13 @@
 //  segmenter_test.swift
 //  hanviet (host-side unit test — not shipped with the app)
 //
-//  Compiles the production hanviet/Segmenter.swift, hanviet/Pinyin.swift,
+//  Compiles the production hanviet/Segmenter.swift,
 //  hanviet/DictionaryDatabase.swift and hanviet/LookupSession.swift
-//  unchanged and verifies segmentation, tone-mark conversion, the rule that
+//  unchanged and verifies segmentation, the rule that
 //  places a box's traditional spellings (TraditionalForms) and — when
-//  dictionary.db is present — real CVDICT queries, the Hán-Việt readings
-//  and the frequent-word lists that same table carries.
+//  dictionary.db is present — real CVDICT queries: the precomputed
+//  display-form pinyin, the Hán-Việt readings and the frequent-word lists
+//  that same table carries.
 //  Run with: scripts/segmenter_test.sh
 //
 
@@ -100,27 +101,7 @@ struct SegmenterTest {
         }
 
         // ---------------------------------------------------------------
-        print("7) Pinyin tone-mark conversion")
-        // ---------------------------------------------------------------
-        expect(Pinyin.display("xue2 xi2") == "xué xí",
-               "xue2 xi2 -> \(Pinyin.display("xue2 xi2"))")
-        expect(Pinyin.display("bu4 yi4 le4 hu1") == "bù yì lè hū",
-               "bu4 yi4 le4 hu1 -> \(Pinyin.display("bu4 yi4 le4 hu1"))")
-        expect(Pinyin.display("nu:4") == "nǜ", "nu:4 -> \(Pinyin.display("nu:4"))")
-        expect(Pinyin.display("hao3") == "hǎo", "hao3 -> \(Pinyin.display("hao3"))")
-        expect(Pinyin.display("liu2") == "liú", "liu2 -> \(Pinyin.display("liu2"))")
-        expect(Pinyin.display("gui4") == "guì", "gui4 -> \(Pinyin.display("gui4"))")
-        expect(Pinyin.display("er4 ling2 yi1 jiu3") == "èr líng yī jiǔ",
-               "er4 ling2 yi1 jiu3 -> \(Pinyin.display("er4 ling2 yi1 jiu3"))")
-        expect(Pinyin.display("yi1 ge5 - tian1") == "yī ge - tiān",
-               "yi1 ge5 - tian1 -> \(Pinyin.display("yi1 ge5 - tian1"))")
-        expect(Pinyin.display("AA - zhi4") == "AA - zhì",
-               "AA - zhi4 -> \(Pinyin.display("AA - zhi4"))")
-        expect(Pinyin.display("xx5") == "xx", "xx5 -> \(Pinyin.display("xx5"))")
-        expect(Pinyin.display("2019") == "2019", "2019 -> \(Pinyin.display("2019"))")
-
-        // ---------------------------------------------------------------
-        print("8) Real CVDICT queries (dictionary.db)")
+        print("7) Real CVDICT queries (dictionary.db)")
         // ---------------------------------------------------------------
         if let path = dbPath, FileManager.default.fileExists(atPath: path) {
             let database = DictionaryDatabase(path: path)
@@ -131,8 +112,10 @@ struct SegmenterTest {
 
             let simplified = database.entries(matching: "学习")
             expect(!simplified.isEmpty, "exact lookup 学习 (got \(simplified.count) rows)")
-            expect(Pinyin.display(simplified.first?.pinyin ?? "") == "xué xí",
-                   "pinyin of 学习 renders as xué xí (got \(simplified.first?.pinyin ?? "-"))")
+            // The pinyin column is pre-converted to display form at build
+            // time (scripts/gen_sqlite.py), so the UI shows it verbatim.
+            expect(simplified.first?.pinyin == "xué xí",
+                   "pinyin of 学习 is xué xí (got \(simplified.first?.pinyin ?? "-"))")
             expect(database.entries(matching: "學習").first?.id == simplified.first?.id,
                    "traditional spelling resolves to the same row")
             expect(database.entries(matching: "龘龘龘").isEmpty, "bogus word -> no rows")
@@ -143,9 +126,8 @@ struct SegmenterTest {
                    "full pipeline cards (got \(session.words.map(\.text)))")
             expect(session.words.allSatisfy { !$0.entries.isEmpty },
                    "every card of 学习中国 has exact matches")
-            expect(session.words.first?.entries.first.map {
-                Pinyin.display($0.pinyin) == "xué xí"
-            } == true, "first card's meaning shows xué xí")
+            expect(session.words.first?.entries.first?.pinyin == "xué xí",
+                   "first card's meaning shows xué xí")
 
             let breakdown = session.words.first?.characters ?? []
             expect(breakdown.map(\.text) == ["学", "习"],
@@ -155,15 +137,14 @@ struct SegmenterTest {
                    "traditional headwords on the first reading (got \(breakdown.map { $0.entries.first?.traditional ?? "-" }))")
             expect(breakdown.allSatisfy { !$0.entries.isEmpty },
                    "both characters resolve to pinyin entries")
-            expect(breakdown.first?.entries.first.map {
-                Pinyin.display($0.pinyin) == "xué"
-            } == true, "first character's pinyin renders as xué")
+            expect(breakdown.first?.entries.first?.pinyin == "xué",
+                   "first character's pinyin is xué")
         } else {
             print("  skip- dictionary.db not supplied — fixture-only run")
         }
 
         // ---------------------------------------------------------------
-        print("9) Hán-Việt readings + frequent words (dictionary.db)")
+        print("8) Hán-Việt readings + frequent words (dictionary.db)")
         // ---------------------------------------------------------------
         if let path = dbPath, FileManager.default.fileExists(atPath: path) {
             // Both extras are precomputed into the entries table
@@ -205,7 +186,7 @@ struct SegmenterTest {
                    "中国 Zhong1 guo2 -> [trung, quốc] (got \(china?.hanviet ?? []))")
 
             // -----------------------------------------------------------
-            print("10) Frequent words per character (dictionary.db)")
+            print("9) Frequent words per character (dictionary.db)")
             // -----------------------------------------------------------
             let top = database.phrases(for: "学")
             expect(top.count == 10,
@@ -234,7 +215,7 @@ struct SegmenterTest {
         }
 
         // ---------------------------------------------------------------
-        print("11) Traditional forms: header corner vs per-reading rows")
+        print("10) Traditional forms: header corner vs per-reading rows")
         // ---------------------------------------------------------------
         // `TraditionalForms` (LookupSession.swift) decides where a box puts
         // its traditional spellings: the one form the entries agree on rides

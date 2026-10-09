@@ -24,8 +24,11 @@ second lookup:
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
         traditional TEXT NOT NULL,
         simplified  TEXT NOT NULL,
-        pinyin      TEXT NOT NULL,
-        definition  TEXT NOT NULL,
+        pinyin      TEXT NOT NULL,  -- diacritic tone marks ("xué xí"): CVDICT's
+                                    -- number tones are converted at build time
+        definition  TEXT NOT NULL,  -- bracketed cross-reference pinyin gets
+                                    -- the same conversion at build time
+                                    -- ("拜拜[bai2 bai2]" -> "拜拜[bái bái]")
         hanviet     TEXT NOT NULL,  -- Hán-Việt syllables for this reading,
                                     -- U+001F-joined ('' = no reading)
         phrases     TEXT NOT NULL   -- single-Han-char rows only: the ten most
@@ -38,6 +41,19 @@ Hán-Việt joining mirrors DictionaryDatabase's old runtime behaviour
 pinyin syllables, and the word only gets readings when every character
 resolves. Pinyin is normalized exactly like the old HanVietStore.normalize
 (lowercase, trailing neutral-tone digit 0/5 stripped).
+
+CVDICT writes pinyin with number tones ("xue2 xi2", "nu:4"). Both places the
+app shows it — the `pinyin` column and the [...] cross-references inside a
+Vietnamese definition (拜拜[bai2 bai2]) — are converted to the diacritic
+display form here ("xué xí", "nǜ", "拜拜[bái bái]"), so the UI renders both
+verbatim. The rules live in display_pinyin_syllable — the retired
+hanviet/Pinyin.swift's, corrected to standard pinyin orthography (mark a,
+then e, then o, else the last i/u/ü: guo2 -> guó, xiong2 -> xióng, where
+the old code gave gúo/xíong). The Hán-Việt join above still
+runs on the numbered form — that is what hanviet.csv is keyed by. Inside
+definitions only square-bracket spans are touched: bare digits in the
+surrounding Vietnamese are chemical formulas (C11H15NO2) or cycle years,
+never pinyin.
 """
 
 import ast
@@ -64,6 +80,24 @@ HAN_RANGES = (
 # CC-CEDICT layout: Traditional Simplified [pin1 yin1] /Definition/
 LINE_REGEX = re.compile(r"^(\S+)\s+(\S+)\s+\[([^\]]+)\]\s+/(.*)/$")
 
+# Definitions: the [...] cross-reference spans that may quote pinyin, and the
+# shape of one number-tone syllable inside them (Latin letters plus the u:/v
+# ü spellings, one trailing tone digit). Anything not matching — a Chinese
+# headword, a Vietnamese gloss, "2019", "C4H8" — is left alone.
+BRACKET_SPAN = re.compile(r"\[([^\]]*)\]")
+PINYIN_TOKEN = re.compile(r"^[A-Za-zü][A-Za-zü:]*[0-5]$")
+
+# Tone-marked vowel rows, index 0..3 = tone 1..4 (the table the retired
+# hanviet/Pinyin.swift used).
+MARKED_VOWELS = {
+    "a": "āáǎà",
+    "e": "ēéěè",
+    "o": "ōóǒò",
+    "i": "īíǐì",
+    "u": "ūúǔù",
+    "ü": "ǖǘǚǜ",
+}
+
 
 def is_han(character: str) -> bool:
     code = ord(character)
@@ -78,6 +112,72 @@ def normalize_pinyin(pinyin: str) -> str:
     return pinyin
 
 
+def display_pinyin_syllable(syllable: str) -> str:
+    """Display form of one CVDICT number-tone syllable: "xue2" -> "xué",
+    "nu:4" -> "nǜ", "de5" -> "de".
+
+    Standard pinyin orthography decides which vowel carries the mark, in
+    this order: a, then e, then o (covering both ou and uo: guo2 -> guó,
+    you2 -> yóu), else the last of i/u/ü (gui4 -> guì, liu2 -> liú). Tone
+    0/5 is unmarked, u:/v spell ü, and an uppercase vowel takes no mark
+    ("A1" -> "A" — the digit is still stripped). This is the rule set of
+    the retired hanviet/Pinyin.swift, corrected: that file preferred the
+    last i/u/ü over o, giving gúo/xíong instead of guó/xióng. A token with
+    no letters at all ("2019", "-") is not a syllable and passes through."""
+    if not any(character.isalpha() for character in syllable):
+        return syllable
+    tone = 0
+    while len(syllable) > 1 and syllable[-1].isdigit():
+        tone = int(syllable[-1])
+        syllable = syllable[:-1]
+    if "u:" in syllable or "v" in syllable:
+        syllable = syllable.replace("u:", "ü").replace("v", "ü")
+    if not 1 <= tone <= 4:
+        return syllable
+
+    index = None
+    if "a" in syllable:
+        index = syllable.index("a")
+    elif "e" in syllable:
+        index = syllable.index("e")
+    elif "o" in syllable:
+        index = syllable.index("o")
+    else:
+        for position in range(len(syllable) - 1, -1, -1):
+            if syllable[position] in "iuü":
+                index = position
+                break
+    if index is None or syllable[index] not in MARKED_VOWELS:
+        return syllable
+    row = MARKED_VOWELS[syllable[index]]
+    return syllable[:index] + row[tone - 1] + syllable[index + 1:]
+
+
+def display_pinyin(pinyin: str) -> str:
+    """A whole pinyin field in display form ("xue2 xi2" -> "xué xí") — what
+    the `pinyin` column stores and the app shows verbatim."""
+    return " ".join(display_pinyin_syllable(token)
+                    for token in pinyin.split(" ") if token)
+
+
+def normalize_definition_pinyin(definition: str) -> str:
+    """The bracketed cross-reference pinyin of a definition, in display form.
+
+    "(cách viết thay thế cho 拜拜[bai2 bai2])" -> "(cách viết thay thế cho
+    拜拜[bái bái])". Only [...] spans are rewritten; the Vietnamese around
+    them never carries pinyin."""
+    def convert(span: "re.Match[str]") -> str:
+        # Split the span's inside on single spaces and re-join identically:
+        # the punctuation of longer quotes ("Zhen1 · Ao4", "shang5 , mo1")
+        # rides along untouched; the brackets themselves are put back.
+        inside = " ".join(
+            display_pinyin_syllable(token) if PINYIN_TOKEN.match(token) else token
+            for token in span.group(1).split(" "))
+        return f"[{inside}]"
+
+    return BRACKET_SPAN.sub(convert, definition)
+
+
 def load_entries(u8_path: str):
     """Parses CVDICT.u8 into [(traditional, simplified, pinyin, definition)]."""
     entries = []
@@ -90,10 +190,12 @@ def load_entries(u8_path: str):
                 continue
             match = LINE_REGEX.match(line)
             if match:
-                # Definitions are slash-separated: store them comma-joined.
+                # Definitions are slash-separated: store them comma-joined,
+                # with the bracketed cross-reference pinyin in display form.
                 entries.append((match.group(1), match.group(2),
                                 match.group(3),
-                                match.group(4).replace("/", ", ")))
+                                normalize_definition_pinyin(
+                                    match.group(4).replace("/", ", "))))
             else:
                 skipped += 1
                 print(f"warning: skipped unparsable CVDICT line {line_num}: "
@@ -225,7 +327,9 @@ def generate(u8_path: str, csv_path: str, freq_path: str, out_db: str) -> None:
         words = phrases.get(simplified)
         return SEP.join(words) if words else ""
 
-    rows = [(traditional, simplified, pinyin, definition,
+    # The Hán-Việt join runs on the numbered pinyin (hanviet.csv's key); the
+    # stored column is the diacritic display form the app shows verbatim.
+    rows = [(traditional, simplified, display_pinyin(pinyin), definition,
              hanviet_of(traditional, pinyin, readings), phrases_for(simplified))
             for traditional, simplified, pinyin, definition in entries]
 

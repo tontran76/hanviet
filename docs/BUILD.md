@@ -25,7 +25,6 @@ hanviet/
 │   ├── StrokeDataStore.swift       # read-only SQLite over stroke_data.db
 │   ├── LookupSession.swift         # cards + matches + readings + frequent words
 │   ├── LookupResultView.swift      # Layer 1: dictionary results screen
-│   ├── Pinyin.swift                # "xue2 xi2" -> "xué xí"
 │   ├── Dictionary/
 │   │   └── dictionary.db           # CVDICT + Hán-Việt + word freq (17 MB,
 │   │                                #   committed, see 3.6 and 3.8)
@@ -183,6 +182,17 @@ scripts/fetch_dictionary.sh --update --dir ~/git/CVDICT   # local CVDICT.u8
   `hanviet-wordlist/`, `bcc-word-freq/`).
 * Regeneration writes `dictionary.db.tmp` and renames it into place, so a
   failed run can never leave a half-written database in the tree.
+* CVDICT writes pinyin with number tones; the generator stores the diacritic
+  display form in the `pinyin` column (`xue2 xi2` → `xué xí`) and applies the
+  same conversion to the `[...]` cross-reference pinyin inside Vietnamese
+  definitions (`... 拜拜[bai2 bai2]` → `... 拜拜[bái bái]`), so the UI renders
+  both verbatim — `hanviet/Pinyin.swift` was retired with the move. Tone
+  marks follow standard pinyin orthography (mark a, then e, then o, else the
+  last i/u/ü: `guo2` → `guó`, not the retired Swift's `gúo`). Only
+  `[...]` spans are rewritten inside definitions: bare digits in the
+  surrounding Vietnamese are chemical formulas (`C11H15NO2`) or cycle years,
+  never pinyin. The Hán-Việt join still runs on the numbered form, which is
+  what `hanviet.csv` is keyed by.
 * Known data quirk: upstream line 67267 (`澳洲廣播電臺`, double `[[` in the
   pinyin) is unparsable and skipped — 122,596 of 122,597 rows load, same as
   the original conversion.
@@ -347,10 +357,11 @@ scripts/stroke_data_test.sh       # bundled stroke database contents (host)
 ```
 
 `scripts/segmenter_test.sh` compiles the production `Segmenter.swift`,
-`Pinyin.swift`, `DictionaryDatabase.swift` and `LookupSession.swift`
+`DictionaryDatabase.swift` and `LookupSession.swift`
 unchanged; with `hanviet/Dictionary/dictionary.db` present it also exercises
 real CVDICT lookups (exact match on both Han columns, prefix scans, and the
-full `LookupSession.build` pipeline), the precomputed Hán-Việt readings
+full `LookupSession.build` pipeline), the preconverted display-form pinyin,
+the precomputed Hán-Việt readings
 (tone-differentiated readings, the all-or-nothing word join, the
 syllable-count refusal), the frequent-word lists (`phrases(for:)` order
 and limit, every listed word resolving, the same list riding on

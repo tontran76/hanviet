@@ -29,8 +29,9 @@ nonisolated struct DictEntry: Identifiable, Hashable, Sendable {
     let id: Int64
     let traditional: String
     let simplified: String
-    /// Number tones, straight from the database ("xue2 xi2") — run it through
-    /// `Pinyin.display(_:)` before showing it to the user.
+    /// Diacritic tone marks, straight from the database ("xué xí") —
+    /// `scripts/gen_sqlite.py` converts CVDICT's number tones at build time,
+    /// so the UI shows this verbatim.
     let pinyin: String
     let definition: String
     /// Hán-Việt readings aligned with `pinyin`'s syllables, one element per

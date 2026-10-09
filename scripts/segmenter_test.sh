@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Host-side unit test for the input segmentation (Segmenter), pinyin
-# formatting (Pinyin) and dictionary (DictionaryDatabase, LookupSession)
-# logic — including the Hán-Việt readings and frequent-word lists the
-# consolidated entries table carries, and the rule that places a box's
-# traditional spellings (TraditionalForms).
-# Compiles the production hanviet/Segmenter.swift, hanviet/Pinyin.swift,
+# Host-side unit test for the input segmentation (Segmenter) and dictionary
+# (DictionaryDatabase, LookupSession)
+# logic — including the display-form pinyin, Hán-Việt readings and
+# frequent-word lists the consolidated entries table carries, and the rule
+# that places a box's traditional spellings (TraditionalForms).
+# Compiles the production hanviet/Segmenter.swift,
 # hanviet/DictionaryDatabase.swift and hanviet/LookupSession.swift
 # unchanged, so the code under test is exactly what the app ships.
 #
@@ -27,7 +27,7 @@ else
   echo "dictionary: not found — fixture-only run (scripts/fetch_dictionary.sh)"
 fi
 
-swiftc -O hanviet/Segmenter.swift hanviet/Pinyin.swift \
+swiftc -O hanviet/Segmenter.swift \
   hanviet/DictionaryDatabase.swift \
   hanviet/LookupSession.swift tests/segmenter_test.swift -o "$OUT"
 
