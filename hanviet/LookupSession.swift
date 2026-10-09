@@ -4,8 +4,8 @@
 //
 //  Everything the lookup screen needs, precomputed once on the background
 //  queue: the input split into word cards, each card's exact matches, and a
-//  per-character reading list (simplified/traditional header over one
-//  pinyin + definition row per pronunciation).
+//  per-character reading list (the input character as header over one
+//  traditional-headword + pinyin + definition row per pronunciation).
 //
 
 import Foundation
@@ -13,12 +13,12 @@ import Foundation
 /// One han character of a card, with every CVDICT entry for that character.
 nonisolated struct WordCharacter: Identifiable, Hashable, Sendable {
     let id = UUID()
-    /// Simplified spelling — the form in the input, or the dictionary's own
-    /// spelling when the entry exists.
-    let simplified: String
-    /// Traditional counterpart; empty only when the character has no entry
-    /// at all (so no known traditional form to show).
-    let traditional: String
+    /// The character exactly as it appeared in the input — the header's
+    /// animation box draws this spelling. The traditional form is not a
+    /// per-character property (one simplified character can map to several
+    /// traditional ones), so it lives on each reading row instead, where
+    /// every entry carries its own `traditional`.
+    let text: String
     /// One row per pronunciation, in DB order; empty = no entry at all.
     let entries: [DictEntry]
 }
@@ -68,10 +68,7 @@ nonisolated struct LookupSession: Identifiable, Hashable, Sendable {
         text.compactMap { character -> WordCharacter? in
             guard Segmenter.isHan(character) else { return nil }
             let entries = database.entries(matching: String(character))
-            return WordCharacter(
-                simplified: entries.first?.simplified ?? String(character),
-                traditional: entries.first?.traditional ?? "",
-                entries: entries)
+            return WordCharacter(text: String(character), entries: entries)
         }
     }
 }

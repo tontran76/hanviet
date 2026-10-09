@@ -143,11 +143,11 @@ struct SegmenterTest {
             } == true, "first card's meaning shows xué xí")
 
             let breakdown = session.words.first?.characters ?? []
-            expect(breakdown.map(\.simplified) == ["学", "习"],
-                   "per-character breakdown of 学习 (got \(breakdown.map(\.simplified)))")
-            expect(breakdown.first?.traditional == "學"
-                   && breakdown.last?.traditional == "習",
-                   "traditional forms for the header row (got \(breakdown.map(\.traditional)))")
+            expect(breakdown.map(\.text) == ["学", "习"],
+                   "per-character breakdown of 学习 (got \(breakdown.map(\.text)))")
+            expect(breakdown.first?.entries.first?.traditional == "學"
+                   && breakdown.last?.entries.first?.traditional == "習",
+                   "traditional headwords on the first reading (got \(breakdown.map { $0.entries.first?.traditional ?? "-" }))")
             expect(breakdown.allSatisfy { !$0.entries.isEmpty },
                    "both characters resolve to pinyin entries")
             expect(breakdown.first?.entries.first.map {

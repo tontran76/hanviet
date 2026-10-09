@@ -204,10 +204,15 @@ pins 0.1.0; the first build resolves the package from the network
 Runtime behaviour lives in `StrokeAnimationBox` (`hanviet/LookupResultView.swift`):
 
 * Only single-Han-character boxes get animation boxes — in the header row,
-  replacing the static characters: simplified on the left, traditional on
-  the right, one left box only when the spellings match (words and latin
-  text keep the text header; the readings render underneath as full-width
-  rows). Focus drives the boxes exclusively, one at a time
+  replacing the header text. Exactly one box per header, drawing the
+  input character: a simplified character can map to 2–5 traditional
+  forms (790 of 10,995 single-character keys in CVDICT), so a second
+  "traditional" box could only ever show one arbitrary variant. The
+  traditional spelling lives on the reading rows instead — one headword
+  per entry when it differs from the simplified spelling (发 reads 發 in
+  one row, 髮 in the next). Words and latin text keep the text header
+  (the looked-up text; readings render underneath as full-width rows).
+  Focus drives the boxes exclusively, one at a time
   (`CharacterBoxList` owns it): tap a box to focus it and replay its
   strokes on a loop in bright orange (with an orange ring), tap again —
   or let another box / a word card take focus — to stop; stopping
@@ -238,7 +243,7 @@ scripts/fetch_stroke_data.sh --update   # re-download + regenerate
   npm tarball is cached in the gitignored `third_party/hanzi-writer-data/`.
 * Resolution order in `StrokeAnimationBox.charDataLoader`: bundled db →
   CDN (only characters the bundle lacks) → idle system-font glyph.
-* DEBUG-only `-HCCRStrokeTest` focuses the first character's simplified box
+* DEBUG-only `-HCCRStrokeTest` focuses the first character's animation box
   for scripted screenshot runs (pair with `-HCCRALookupTest`), and
   `-HCCRStrokeOffline` forbids the CDN step so those runs prove the bundle
   alone drives the animation.

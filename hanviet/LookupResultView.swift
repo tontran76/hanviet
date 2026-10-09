@@ -10,22 +10,26 @@
 //      the input, badged with its match count (or "no entry"). Tapping a
 //      card only changes the selection: every card's results were resolved
 //      up front in LookupSession.build, so switching is instant.
-//    * Below: everything as identical "meanings boxes" — header row with
-//      simplified left / traditional right, then one pinyin + definition
-//      row per reading. First the selected word's own entries, then (under
-//      a "Characters" header) one box per character of the word. A
+//    * Below: everything as identical "meanings boxes" — a header line
+//      with the looked-up text, then one row per reading: that entry's
+//      traditional headword when it differs from the simplified spelling
+//      (发 reads 發 in one row and 髮 in the next), the pinyin, and the
+//      definition. First the selected word's own entries, then (under a
+//      "Characters" header) one box per character of the word. A
 //      one-character word *is* its own character box, so for those the
 //      meanings list and the header are skipped entirely.
-//    * Single Han character boxes replace the header's static characters
-//      with stroke-order animation boxes (hanziwriter-swift): the
-//      simplified form's box on the left, the traditional form's box on
-//      the right — one left box only when both spellings match. The
-//      readings render underneath as full-width rows. Focus drives the
-//      boxes, exclusively and one at a time: tapping a box focuses it and
-//      starts its looping animation (orange strokes over a gray outline,
-//      with an orange ring), tapping it again — or anything else taking
-//      focus, like another box or a word card — stops it. Stroke geometry
-//      comes from the bundled stroke_data.db, so animation needs no network.
+//    * Single Han character boxes replace the header's text with one
+//      stroke-order animation box (hanziwriter-swift) drawing the input
+//      character itself. Exactly one box: a simplified character can map
+//      to 2–5 traditional forms (790 of 10,995 in CVDICT), so a second
+//      "traditional" box could only ever show one arbitrary variant —
+//      the reading rows carry every entry's own traditional headword
+//      instead. Focus drives the boxes, exclusively and one at a time:
+//      tapping a box focuses it and starts its looping animation (orange
+//      strokes over a gray outline, with an orange ring), tapping it
+//      again — or anything else taking focus, like another box or a word
+//      card — stops it. Stroke geometry comes from the bundled
+//      stroke_data.db, so animation needs no network.
 //
 //  The input is capped at 8 characters (RecognitionModel.maxInputCharacters),
 //  which keeps the card row from ever overwhelming the screen.
@@ -141,10 +145,7 @@ struct LookupResultView: View {
                         if word.entries.isEmpty {
                             emptyState(word)
                         } else {
-                            HanBox(
-                                simplified: word.entries.first?.simplified ?? word.text,
-                                traditional: word.entries.first?.traditional ?? "",
-                                entries: word.entries)
+                            HanBox(text: word.text, entries: word.entries)
                         }
 
                         if !word.characters.isEmpty {
@@ -181,57 +182,42 @@ struct LookupResultView: View {
     }
 }
 
-/// Which of a character box's two header animation boxes holds focus.
-private enum AnimationBoxPart: Hashable {
-    case simplified
-    case traditional
-}
-
-/// One exclusive focus target: a single animation box in the whole list.
-private struct AnimationBoxFocus: Hashable {
-    let characterID: WordCharacter.ID
-    let part: AnimationBoxPart
-}
-
 /// The per-character breakdown — one `HanBox` per character, and the owner
-/// of the exclusive focus that drives stroke animation. Tapping an animation
-/// box focuses it and starts its animation; tapping it again, or any other
-/// box taking focus (or a word card, which swaps the character list out),
-/// clears focus and the running animation stops. Exactly one animation box
-/// can be focused at a time.
+/// of the exclusive focus that drives stroke animation. Tapping the
+/// animation box focuses it and starts its animation; tapping it again,
+/// or any other box taking focus (or a word card, which swaps the
+/// character list out), clears focus and the running animation stops.
+/// Exactly one animation box can be focused at a time.
 private struct CharacterBoxList: View {
     let characters: [WordCharacter]
 
-    /// `nil` = nothing focused (every animation stopped).
-    @State private var focus: AnimationBoxFocus?
+    /// The focused animation box's character; `nil` = nothing focused
+    /// (every animation stopped).
+    @State private var focus: WordCharacter.ID?
 
     init(characters: [WordCharacter]) {
         self.characters = characters
         _focus = State(initialValue: Self.initialFocus(for: characters))
     }
 
-    /// -HCCRStrokeTest focuses the first character's simplified box as soon
-    /// as the list appears, so each phase autoplays for screenshots;
-    /// production starts with nothing focused.
+    /// -HCCRStrokeTest focuses the first character's box as soon as the
+    /// list appears, so each phase autoplays for screenshots; production
+    /// starts with nothing focused.
     private static func initialFocus(
         for characters: [WordCharacter]
-    ) -> AnimationBoxFocus? {
-        guard StrokeAnimationBox.autoplayInTests,
-              let first = characters.first else { return nil }
-        return AnimationBoxFocus(characterID: first.id, part: .simplified)
+    ) -> WordCharacter.ID? {
+        guard StrokeAnimationBox.autoplayInTests else { return nil }
+        return characters.first?.id
     }
 
     var body: some View {
         ForEach(characters) { character in
             HanBox(
-                simplified: character.simplified,
-                traditional: character.traditional,
+                text: character.text,
                 entries: character.entries,
                 characterID: character.id,
                 focus: focus,
-                onFocus: { target in
-                    focus = focus == target ? nil : target
-                })
+                onFocus: { focus = focus == character.id ? nil : character.id })
         }
         .onChange(of: characters) { _, _ in
             // A different word (or session — the cover is reused) means
@@ -241,39 +227,42 @@ private struct CharacterBoxList: View {
     }
 }
 
-/// One meanings box: header row, then one row per pronunciation (pinyin
-/// over its definition) as full-width rows underneath. Renders both the
-/// selected word's own entries and each of its characters — the two
-/// layouts are deliberately identical.
+/// One meanings box: header line with the looked-up text, then one row per
+/// pronunciation (traditional headword + pinyin over its definition) as
+/// full-width rows underneath. Renders both the selected word's own
+/// entries and each of its characters — the two layouts are deliberately
+/// identical.
 ///
-/// For a single Han character the header's static characters are replaced
-/// by stroke-order animation boxes (hanziwriter-swift): simplified on the
-/// left, traditional on the right — or just the left one when the two
-/// spellings are identical. Focus (owned by `CharacterBoxList`) drives each
-/// box individually: a focused box plays its strokes, an unfocused one
+/// For a single Han character the header's text is replaced by one
+/// stroke-order animation box (hanziwriter-swift) drawing the input
+/// character itself — never a second box for the traditional form: a
+/// simplified character can map to several traditional ones, so the
+/// variants belong on the reading rows (one headword per entry), where
+/// none of them is arbitrarily picked. Focus (owned by `CharacterBoxList`)
+/// drives the box: a focused box plays its strokes, an unfocused one
 /// shows the idle glyph.
 private struct HanBox: View {
-    let simplified: String
-    /// Empty when there is no known traditional counterpart to show.
-    let traditional: String
+    /// The looked-up text: the header line's content, and the character
+    /// the animation box draws.
+    let text: String
     let entries: [DictEntry]
 
     /// Identity of the character this box breaks down; nil for the
-    /// word-level box, which never has animation boxes.
+    /// word-level box, which never has an animation box.
     var characterID: WordCharacter.ID?
     /// The list's exclusive animation-box focus.
-    var focus: AnimationBoxFocus?
-    /// Called with the animation box that was tapped (or whose stroke data
-    /// failed to load) — `CharacterBoxList` toggles focus with it.
-    var onFocus: (AnimationBoxFocus) -> Void = { _ in }
+    var focus: WordCharacter.ID?
+    /// Called when the animation box was tapped (or its stroke data failed
+    /// to load) — `CharacterBoxList` toggles focus with it.
+    var onFocus: (() -> Void)?
 
     /// The single Han character whose stroke order this box can animate,
     /// if any — multi-character words and latin text cannot be animated.
     private var animatableCharacter: String? {
-        guard simplified.count == 1,
-              let character = simplified.first,
+        guard text.count == 1,
+              let character = text.first,
               Segmenter.isHan(character) else { return nil }
-        return simplified
+        return text
     }
 
     var body: some View {
@@ -293,54 +282,25 @@ private struct HanBox: View {
     /// comment) — the plain text header everywhere else.
     @ViewBuilder private var header: some View {
         if let character = animatableCharacter, let characterID {
-            HStack(alignment: .top, spacing: 12) {
-                animationBox(
-                    character,
-                    target: AnimationBoxFocus(
-                        characterID: characterID, part: .simplified))
-                Spacer(minLength: 12)
-                if !traditional.isEmpty, traditional != simplified {
-                    if traditional.count == 1,
-                       let traditionalCharacter = traditional.first,
-                       Segmenter.isHan(traditionalCharacter) {
-                        animationBox(
-                            traditional,
-                            target: AnimationBoxFocus(
-                                characterID: characterID,
-                                part: .traditional))
-                    } else {
-                        Text(traditional)
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
+            animationBox(character, isPlaying: focus == characterID)
         } else {
-            HStack(alignment: .firstTextBaseline) {
-                Text(simplified)
-                    .font(.title3.weight(.semibold))
-                Spacer(minLength: 12)
-                if !traditional.isEmpty {
-                    Text(traditional)
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            Text(text)
+                .font(.title3.weight(.semibold))
         }
     }
 
     private func animationBox(
         _ character: String,
-        target: AnimationBoxFocus
+        isPlaying: Bool
     ) -> some View {
         StrokeAnimationBox(
             character: character,
-            isPlaying: focus == target,
-            onFailure: { onFocus(target) })
+            isPlaying: isPlaying,
+            onFailure: { onFocus?() })
             .frame(width: StrokeAnimationBox.size,
                    height: StrokeAnimationBox.size)
             .contentShape(Rectangle())
-            .onTapGesture { onFocus(target) }
+            .onTapGesture { onFocus?() }
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("\(character), stroke order")
             .accessibilityHint("Plays the stroke animation. Tap again to stop.")
@@ -354,8 +314,20 @@ private struct HanBox: View {
         } else {
             ForEach(entries) { entry in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(Pinyin.display(entry.pinyin))
-                        .font(.subheadline.weight(.semibold))
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        // The entry's own traditional spelling — its only
+                        // unambiguous home: one simplified character can
+                        // map to several traditional forms (發 vs 髮 for
+                        // 发), one per reading. Identical spellings stay
+                        // off the row.
+                        if !entry.traditional.isEmpty,
+                           entry.traditional != entry.simplified {
+                            Text(entry.traditional)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        Text(Pinyin.display(entry.pinyin))
+                            .font(.subheadline.weight(.semibold))
+                    }
                     Text(entry.definition)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
