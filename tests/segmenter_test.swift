@@ -3,9 +3,10 @@
 //  hanviet (host-side unit test — not shipped with the app)
 //
 //  Compiles the production hanviet/Segmenter.swift, hanviet/Pinyin.swift,
-//  hanviet/DictionaryDatabase.swift and hanviet/LookupSession.swift
-//  unchanged and verifies segmentation, tone-mark conversion and — when
-//  dictionary.db is present — real CVDICT queries.
+//  hanviet/DictionaryDatabase.swift, hanviet/HanVietStore.swift and
+//  hanviet/LookupSession.swift unchanged and verifies segmentation,
+//  tone-mark conversion and — when dictionary.db / hanviet.db are present —
+//  real CVDICT queries and Hán-Việt readings.
 //  Run with: scripts/segmenter_test.sh
 //
 
@@ -36,7 +37,13 @@ struct SegmenterTest {
     ]
 
     static func main() {
-        let dbPath = CommandLine.arguments.dropFirst().first
+        // Positional args: [0] dictionary.db, [1] hanviet.db — either may
+        // be an empty string (missing database).
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        let dbPath: String? = (arguments.indices.contains(0)
+            && !arguments[0].isEmpty) ? arguments[0] : nil
+        let hanvietPath: String? = (arguments.indices.contains(1)
+            && !arguments[1].isEmpty) ? arguments[1] : nil
 
         // ---------------------------------------------------------------
         print("1) Exact dictionary words stay a single card (both paths)")
@@ -118,7 +125,7 @@ struct SegmenterTest {
         print("8) Real CVDICT queries (dictionary.db)")
         // ---------------------------------------------------------------
         if let path = dbPath, FileManager.default.fileExists(atPath: path) {
-            let database = DictionaryDatabase(path: path)
+            let database = DictionaryDatabase(path: path, hanvietPath: hanvietPath)
             let keys = database.words(maxLength: Segmenter.maxWordLength)
             expect(keys.count > 100_000, "word list loaded (got \(keys.count) keys)")
             expect(keys.contains("学习") && keys.contains("學習"),
@@ -155,6 +162,74 @@ struct SegmenterTest {
             } == true, "first character's pinyin renders as xué")
         } else {
             print("  skip- dictionary.db not supplied — fixture-only run")
+        }
+
+        // ---------------------------------------------------------------
+        print("9) Hán-Việt readings (hanviet.db)")
+        // ---------------------------------------------------------------
+        if let hanvietPath, FileManager.default.fileExists(atPath: hanvietPath) {
+            let hanViet = HanVietStore(path: hanvietPath)
+
+            // Store-level: exact rows, wildcard rows, normalization.
+            expect(hanViet.readings(for: "學", pinyin: "xue2") == ["học"],
+                   "學 xue2 -> [học] (wildcard)")
+            expect(hanViet.readings(for: "習", pinyin: "xi2") == ["tập"],
+                   "習 xi2 -> [tập] (wildcard)")
+            expect(hanViet.readings(for: "習", pinyin: "Xi2") == ["tập"],
+                   "pinyin normalized before lookup (got \(hanViet.readings(for: "習", pinyin: "Xi2")))")
+            expect(hanViet.readings(for: "中", pinyin: "zhong1") == ["trung"],
+                   "中 zhong1 -> [trung]")
+            expect(hanViet.readings(for: "中", pinyin: "zhong4") == ["trúng"],
+                   "中 zhong4 -> [trúng] (tone decides the reading)")
+            expect(hanViet.readings(for: "一", pinyin: "yi1") == ["nhất"],
+                   "一 yi1 -> [nhất] (wildcard)")
+            expect(hanViet.readings(for: "好", pinyin: "hao3") == ["hảo"],
+                   "好 hao3 -> [hảo] (exact row)")
+            expect(hanViet.readings(for: "龟", pinyin: "gui1").isEmpty,
+                   "simplified-only key -> no reading")
+            expect(HanVietStore.normalize("le5") == "le"
+                   && HanVietStore.normalize("Zhong1") == "zhong1"
+                   && HanVietStore.normalize("nu:3") == "nu:3",
+                   "normalize: lowercase + neutral-tone digit stripped")
+
+            // Entry-level: DictEntry.hanviet filled by DictionaryDatabase.
+            if let path = dbPath, FileManager.default.fileExists(atPath: path) {
+                let database = DictionaryDatabase(path: path,
+                                                  hanvietPath: hanvietPath)
+                let word = database.entries(matching: "学习").first
+                expect(word?.hanviet == ["học", "tập"],
+                       "word 學習 xue2 xi2 -> [học, tập] (got \(word?.hanviet ?? []))")
+                expect(database.entries(matching: "学").first?.hanviet == ["học"],
+                       "single 學 xue2 -> [học] (got \(database.entries(matching: "学").first?.hanviet ?? []))")
+
+                let zhong = database.entries(matching: "中")
+                expect(zhong.contains { $0.hanviet == ["trung"] },
+                       "中 zhong1 row carries [trung]")
+                expect(zhong.contains { $0.hanviet == ["trúng"] },
+                       "中 zhong4 row carries [trúng]")
+
+                // 兛's pinyin is two syllables for one character — the
+                // syllable count must refuse to guess.
+                let mismatched = database.entries(matching: "兛")
+                expect(!mismatched.isEmpty
+                       && mismatched.allSatisfy { $0.hanviet.isEmpty },
+                       "syllable-count mismatch -> no readings")
+
+                let session = LookupSession.build(sourceText: "学习中国",
+                                                  database: database)
+                let china = session.words.last?.entries.first
+                expect(china?.hanviet == ["trung", "quốc"],
+                       "word 中國 Zhong1 guo2 -> [trung, quốc] (got \(china?.hanviet ?? []))")
+
+                let withoutHanViet = DictionaryDatabase(path: path)
+                expect(withoutHanViet.entries(matching: "学习").first?
+                        .hanviet.isEmpty ?? false,
+                       "hanviet.db optional -> empty readings, pinyin alone")
+            } else {
+                print("  skip- dictionary.db not supplied — store-only run")
+            }
+        } else {
+            print("  skip- hanviet.db not supplied (scripts/fetch_hanviet.sh)")
         }
 
         if failures > 0 {

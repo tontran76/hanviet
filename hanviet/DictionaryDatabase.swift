@@ -2,16 +2,19 @@
 //  DictionaryDatabase.swift
 //  hanviet
 //
-//  Read-only SQLite access to the CVDICT dictionary shipped in the app
-//  bundle (hanviet/Dictionary/dictionary.db, installed by
-//  scripts/fetch_dictionary.sh).
+//  Read-only SQLite access to the two databases shipped in the app bundle:
+//  the CVDICT dictionary (hanviet/Dictionary/dictionary.db, installed by
+//  scripts/fetch_dictionary.sh) and the Hán-Việt reading list
+//  (hanviet/HanVietData/hanviet.db, installed by scripts/fetch_hanviet.sh).
+//  The second one is optional: without it entries come back with an empty
+//  `hanviet` and the UI simply shows the pinyin alone.
 //
 //  Threading contract:
-//    * `DictionaryDatabase` is a Sendable value type holding nothing but the
-//      file path — deliberately free of shared mutable state. Every call
-//      opens its own short-lived read-only connection, prepares its
-//      statements, and closes everything before returning, so calls may run
-//      concurrently on any queue without coordination.
+//    * `DictionaryDatabase` is a Sendable value type holding nothing but
+//      file paths — deliberately free of shared mutable state. Every call
+//      opens its own short-lived read-only connections, prepares its
+//      statements, and closes everything before returning, so calls may
+//      run concurrently on any queue without coordination.
 //    * Every method is synchronous and BLOCKS. Call it off the main actor —
 //      RecognitionModel dispatches lookups to its serial background queue.
 //
@@ -19,7 +22,8 @@
 import Foundation
 import SQLite3
 
-/// One row of the CVDICT `entries` table.
+/// One row of the CVDICT `entries` table, with its Hán-Việt readings
+/// attached (see `DictionaryDatabase`).
 nonisolated struct DictEntry: Identifiable, Hashable, Sendable {
     let id: Int64
     let traditional: String
@@ -28,20 +32,33 @@ nonisolated struct DictEntry: Identifiable, Hashable, Sendable {
     /// `Pinyin.display(_:)` before showing it to the user.
     let pinyin: String
     let definition: String
+    /// Hán-Việt readings aligned with `pinyin`'s syllables, one element per
+    /// character (学习 -> ["học", "tập"]). Empty when hanviet.db is absent,
+    /// the headword's characters are not all Han, the syllable count does
+    /// not match, or the word list has no reading.
+    let hanviet: [String]
 }
 
-/// Thin, stateless facade over dictionary.db.
+/// Thin, stateless facade over dictionary.db (+ optional hanviet.db).
 nonisolated struct DictionaryDatabase: Sendable {
     let path: String
 
-    init(path: String) { self.path = path }
+    /// Hán-Việt lookups; nil when hanviet.db is not bundled — entries then
+    /// come back with an empty `hanviet` and the UI shows pinyin alone.
+    private let hanViet: HanVietStore?
+
+    init(path: String, hanvietPath: String? = nil) {
+        self.path = path
+        self.hanViet = hanvietPath.map(HanVietStore.init(path:))
+    }
 
     // MARK: - Queries
 
     /// Exact matches for `word`, looked up in *both* Han columns (the model's
     /// charset is simplified, but the text box is freely editable, so a
     /// traditional spelling must resolve too). Deduplicated by row id,
-    /// simplified hits first.
+    /// simplified hits first. Hán-Việt readings are attached (see
+    /// `attachingHanViet(to:)`).
     func entries(matching word: String) -> [DictEntry] {
         guard !word.isEmpty else { return [] }
         var seen: Set<Int64> = []
@@ -54,7 +71,7 @@ nonisolated struct DictionaryDatabase: Sendable {
                 + "FROM entries WHERE \(column) = ?",
                 bindings: [word])
             for row in rows where seen.insert(row.id).inserted {
-                result.append(row)
+                result.append(attachingHanViet(to: row))
             }
         }
         return result
@@ -76,6 +93,35 @@ nonisolated struct DictionaryDatabase: Sendable {
             + "FROM entries WHERE traditional >= ? AND traditional < ? "
             + "LIMIT ?",
             bindings: [prefix, upper, prefix, upper, String(limit)])
+            .map(attachingHanViet)
+    }
+
+    // MARK: - Hán-Việt
+
+    /// Joins the headword's characters with its pinyin syllables — one
+    /// syllable per character is the CVDICT norm (學習 / "xue2 xi2"). The
+    /// join is all-or-nothing: a word only gets readings when *every*
+    /// character resolves, so a partial join can never read as a wrong
+    /// word (学习 must show "học tập", never just "học").
+    private func attachingHanViet(to entry: DictEntry) -> DictEntry {
+        guard let hanViet else { return entry }
+        let characters = Array(entry.traditional)
+        let syllables = entry.pinyin.split(separator: " ").map(String.init)
+        guard !characters.isEmpty,
+              characters.count == syllables.count,
+              characters.allSatisfy(Segmenter.isHan) else { return entry }
+        var readings: [String] = []
+        for (character, syllable) in zip(characters, syllables) {
+            let perCharacter = hanViet.readings(for: String(character),
+                                                pinyin: syllable)
+            guard !perCharacter.isEmpty else { return entry }
+            // A character with several readings for one pinyin (乀 fu2 ->
+            // "phật, phất") keeps them together as its slot's value.
+            readings.append(perCharacter.joined(separator: ", "))
+        }
+        return DictEntry(id: entry.id, traditional: entry.traditional,
+                         simplified: entry.simplified, pinyin: entry.pinyin,
+                         definition: entry.definition, hanviet: readings)
     }
 
     /// Every dictionary key short enough for the segmenter's match window.
@@ -137,7 +183,8 @@ nonisolated struct DictionaryDatabase: Sendable {
                 traditional: columnText(stmt, 1),
                 simplified: columnText(stmt, 2),
                 pinyin: columnText(stmt, 3),
-                definition: columnText(stmt, 4)))
+                definition: columnText(stmt, 4),
+                hanviet: []))
         }
         return rows
     }

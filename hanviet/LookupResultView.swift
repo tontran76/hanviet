@@ -336,6 +336,15 @@ private struct HanBox: View {
                         }
                         Text(Pinyin.display(entry.pinyin))
                             .font(.body.weight(.semibold))
+                        // Sino-Vietnamese reading for this headword's
+                        // pinyin (học for 學, trung vs trúng for 中's
+                        // two tones) — secondary so the pinyin stays the
+                        // line's anchor; omitted when the list has none.
+                        if !entry.hanviet.isEmpty {
+                            Text("· " + entry.hanviet.joined(separator: ", "))
+                                .font(.body)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Text(entry.definition)
                         .font(.subheadline)

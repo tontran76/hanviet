@@ -138,7 +138,11 @@ final class RecognitionModel: ObservableObject {
         let previousStatus = status
         isLookingUp = true
         status = "Looking up…"
-        let database = DictionaryDatabase(path: path)
+        // hanviet.db is optional: without it the reading rows show pinyin
+        // alone (see DictionaryDatabase).
+        let database = DictionaryDatabase(
+            path: path,
+            hanvietPath: Bundle.main.path(forResource: "hanviet", ofType: "db"))
         queue.async { [weak self] in
             let session = LookupSession.build(sourceText: text, database: database)
             #if DEBUG

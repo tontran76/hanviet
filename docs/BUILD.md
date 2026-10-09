@@ -22,6 +22,7 @@ hanviet/
 │   ├── Segmenter.swift             # input -> dictionary word cards (hybrid:
 │   │                                #   NLTokenizer boundaries + CVDICT repair)
 │   ├── DictionaryDatabase.swift    # read-only SQLite over dictionary.db
+│   ├── HanVietStore.swift          # read-only SQLite over hanviet.db
 │   ├── StrokeDataStore.swift       # read-only SQLite over stroke_data.db
 │   ├── LookupSession.swift         # cards + matches + character readings
 │   ├── LookupResultView.swift      # Layer 1: dictionary results screen
@@ -30,6 +31,8 @@ hanviet/
 │   │   └── dictionary.db           # CVDICT (15 MB, committed, see 3.6)
 │   ├── StrokeData/
 │   │   └── stroke_data.db          # stroke order (37 MB, committed, see 3.7)
+│   ├── HanVietData/
+│   │   └── hanviet.db              # Hán-Việt readings (400 KB, committed, see 3.8)
 │   ├── Native/
 │   │   ├── preprocess.c/.h         # VERBATIM copy of src/cpp/ (zero drift)
 │   │   ├── HandwrittenEngine.hpp/.cpp   # Layer 3: NCNN runner
@@ -46,6 +49,8 @@ hanviet/
 ├── scripts/gen_sqlite.py           # CVDICT.u8 -> dictionary.db generator
 ├── scripts/fetch_stroke_data.sh    # refreshes stroke_data.db (see 3.7)
 ├── scripts/gen_stroke_db.py        # hanzi-writer-data -> stroke_data.db
+├── scripts/fetch_hanviet.sh        # refreshes hanviet.db (see 3.8)
+├── scripts/gen_hanviet_sqlite.py   # hanviet.csv -> hanviet.db generator
 ├── scripts/native_smoke.sh         # host-side end-to-end model test
 ├── scripts/segmenter_test.sh       # host-side segmentation + pinyin test
 ├── scripts/stroke_data_test.sh     # bundled stroke database test (host)
@@ -248,6 +253,47 @@ scripts/fetch_stroke_data.sh --update   # re-download + regenerate
   `-HCCRStrokeOffline` forbids the CDN step so those runs prove the bundle
   alone drives the animation.
 
+### 3.8 Hán-Việt reading list (hanviet.db)
+
+Every reading row can show the Sino-Vietnamese pronunciation next to the
+pinyin (`學習 xué xí · học, tập`) because the app bundles a second, much
+smaller SQLite file:
+
+| Object | Value |
+|---|---|
+| `hanviet/HanVietData/hanviet.db` | `hanviet(char, pinyin, reading)` — 11,530 readings from 11,213 source rows, ~400 KB, in the synchronized root group (copied to the bundle root) |
+| `HanVietStore` | read-only point lookups: one throwaway connection + one indexed row per reading, the same pattern as `DictionaryDatabase` |
+
+Data: [`ph0ngp/hanviet-pinyin-wordlist`](https://github.com/ph0ngp/hanviet-pinyin-wordlist)
+(**MIT**, © 2024 Phong Phan) — a list of Chinese → Sino-Vietnamese readings
+keyed by *traditional* character + numbered pinyin, precisely so the right
+Hán-Việt sound can be picked per reading (中 `zhong1` → trung vs `zhong4`
+→ trúng). Sources cited upstream: Hán Nôm dictionary, Trần Văn Chánh,
+Nguyễn Quốc Hùng, Thiều Chửu, CC-CEDICT.
+
+```bash
+scripts/fetch_hanviet.sh            # no-op while the db is present
+scripts/fetch_hanviet.sh --update   # re-download hanviet.csv + regenerate
+```
+
+* Generator: `scripts/gen_hanviet_sqlite.py` — parses the CSV's Python-list
+  `hanviet` column (`['trung']`, `['phật', 'phất']`, `[]` = no reading) and
+  normalizes pinyin exactly like `HanVietStore.normalize` (lowercase, the
+  trailing neutral-tone digit stripped). Rows with pinyin `*` mean "always
+  reads this way" (一 → nhất) and are only consulted when the character has
+  no row at all for the requested pinyin.
+* The CSV is cached in the gitignored `third_party/hanviet-wordlist/`
+  (`HANVIET_CSV` / `HANVIET_URL` override source and location).
+* Lookup lives in `DictionaryDatabase.attachingHanViet(to:)`: the headword's
+  characters are zipped with its pinyin syllables, **all-or-nothing** —
+  a word only gets readings when every character resolves, so a partial
+  join can never read as a wrong word (学习 must show "học tập", never just
+  "học"). Syllable-count mismatches (兛 `shi2 ke4`) and non-Han headwords
+  get none.
+* The db is optional: `DictionaryDatabase(path:hanvietPath:)` accepts `nil`
+  and entries then carry an empty `hanviet`, so the UI shows the pinyin
+  alone — degradation, not failure.
+
 ## 4. Optional CMake equivalent
 
 CMake is only needed if you build the native core as a separate static library
@@ -284,10 +330,13 @@ scripts/stroke_data_test.sh       # bundled stroke database contents (host)
 ```
 
 `scripts/segmenter_test.sh` compiles the production `Segmenter.swift`,
-`Pinyin.swift`, `DictionaryDatabase.swift` and `LookupSession.swift`
-unchanged; with `hanviet/Dictionary/dictionary.db` present it also exercises
-real CVDICT lookups (exact match on both Han columns, prefix scans, and the
-full `LookupSession.build` pipeline). Segmentation is the hybrid design:
+`Pinyin.swift`, `DictionaryDatabase.swift`, `HanVietStore.swift` and
+`LookupSession.swift` unchanged; with `hanviet/Dictionary/dictionary.db`
+present it also exercises real CVDICT lookups (exact match on both Han
+columns, prefix scans, and the full `LookupSession.build` pipeline), and
+with `hanviet/HanVietData/hanviet.db` present the Hán-Việt readings too
+(wildcard vs exact rows, tone-differentiated readings, the all-or-nothing
+word join). Segmentation is the hybrid design:
 NLTokenizer (zh-Hans) proposes boundaries, forward maximum matching against
 the CVDICT key set repairs them, so every card maps to a real entry.
 
