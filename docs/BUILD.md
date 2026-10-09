@@ -208,9 +208,12 @@ Runtime behaviour lives in `StrokeAnimationBox` (`hanviet/LookupResultView.swift
   the right, one left box only when the spellings match (words and latin
   text keep the text header; the readings render underneath as full-width
   rows). Focus drives the boxes exclusively, one at a time
-  (`CharacterBoxList` owns it): tap a box to focus it and play its strokes
-  in bright orange (with an orange ring), tap again — or let another box /
-  a word card take focus — to stop; stopping unmounts the web view.
+  (`CharacterBoxList` owns it): tap a box to focus it and replay its
+  strokes on a loop in bright orange (with an orange ring), tap again —
+  or let another box / a word card take focus — to stop; stopping
+  unmounts the web view. The web view renders with hit testing disabled,
+  so the tap reaches the box's gesture even mid-animation (WKWebView
+  would otherwise swallow it).
 * Before the web view is released the library's script message handlers are
   removed: HanziWriter and its WKWebView retain each other, so without that
   every play would leak a web view.

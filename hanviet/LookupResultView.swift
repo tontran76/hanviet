@@ -22,10 +22,10 @@
 //      the right — one left box only when both spellings match. The
 //      readings render underneath as full-width rows. Focus drives the
 //      boxes, exclusively and one at a time: tapping a box focuses it and
-//      starts the animation (orange strokes over a gray outline, with an
-//      orange ring), tapping it again — or anything else taking focus,
-//      like another box or a word card — stops it. Stroke geometry comes
-//      from the bundled stroke_data.db, so animation needs no network.
+//      starts its looping animation (orange strokes over a gray outline,
+//      with an orange ring), tapping it again — or anything else taking
+//      focus, like another box or a word card — stops it. Stroke geometry
+//      comes from the bundled stroke_data.db, so animation needs no network.
 //
 //  The input is capped at 8 characters (RecognitionModel.maxInputCharacters),
 //  which keeps the card row from ever overwhelming the screen.
@@ -372,9 +372,10 @@ private struct HanBox: View {
 /// Idle it shows the character itself; while playing (focused) it shows a
 /// light stroke outline that bright orange strokes are drawn over — plus a
 /// matching orange ring on the box — so an active animation is obvious at
-/// a glance. It stays on screen until focus is lost. Stroke geometry comes
-/// from the bundled stroke_data.db — no network — with the CDN only as a
-/// safety net for characters that set does not cover.
+/// a glance. The strokes replay on a loop while focus lasts; tapping the
+/// box drops focus and stops it. Stroke geometry comes from the bundled
+/// stroke_data.db — no network — with the CDN only as a safety net for
+/// characters that set does not cover.
 ///
 /// Stopping simply unmounts the web view — which is also why `detach()`
 /// removes the library's script message handlers first: HanziWriter
@@ -410,8 +411,15 @@ private struct StrokeAnimationBox: View {
                 if isPlaying {
                     HWView(options: options, character: character) { writer in
                         mountedWriter = writer
-                        writer.animateCharacter()
+                        // Replay on a loop while focus lasts (hanzi-writer
+                        // pauses delayBetweenLoops, 2 s, between rounds).
+                        writer.loopCharacterAnimation()
                     }
+                    // The web view only ever renders: if it claimed touches,
+                    // WKWebView would swallow the tap before the box's own
+                    // gesture saw it — and tapping again is how a running
+                    // animation is stopped.
+                    .allowsHitTesting(false)
                     .onDisappear { detach() }
                 } else {
                     Text(character)
