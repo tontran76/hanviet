@@ -340,8 +340,12 @@ private struct HanBox: View {
                         // pinyin (học for 學, trung vs trúng for 中's
                         // two tones) — secondary so the pinyin stays the
                         // line's anchor; omitted when the list has none.
+                        // Slots are syllables, so they join with a space
+                        // like the pinyin does (học tập); a comma inside
+                        // a slot still marks alternative readings of one
+                        // syllable (phật, phất for one fu2).
                         if !entry.hanviet.isEmpty {
-                            Text("· " + entry.hanviet.joined(separator: ", "))
+                            Text("· " + entry.hanviet.joined(separator: " "))
                                 .font(.body)
                                 .foregroundStyle(.secondary)
                         }

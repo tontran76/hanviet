@@ -256,7 +256,7 @@ scripts/fetch_stroke_data.sh --update   # re-download + regenerate
 ### 3.8 Hán-Việt reading list (hanviet.db)
 
 Every reading row can show the Sino-Vietnamese pronunciation next to the
-pinyin (`學習 xué xí · học, tập`) because the app bundles a second, much
+pinyin (`學習 xué xí · học tập`) because the app bundles a second, much
 smaller SQLite file:
 
 | Object | Value |
