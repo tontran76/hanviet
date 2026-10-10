@@ -260,11 +260,14 @@ screenshotted together.
 ### 3.6 Rasterization: pen width vs. drawn size
 
 `CanvasRenderer` (in `hanviet/DrawingCanvas.swift`) turns the strokes into the
-grayscale image the engine takes. The one non-obvious rule is the pen width:
-the engine's input is the ink's *bounding box* scaled to a 56 px square
-(`preprocess.c`), so what the model sees is the pen width **relative to the
-character**, not in points — and that ratio decides recognition. Measured over
-100 neutral characters with the shipped models:
+grayscale image the engine takes: white paper, black round-cap strokes, drawn at
+the same pen width the user draws with (`RecognitionModel.strokeWidth`, 14 pt).
+
+That pen width matters more than it looks. The engine's input is the ink's
+*bounding box* scaled to a 56 px square (`preprocess.c`), so what the model sees
+is the pen width **relative to the character**, not in points — and that ratio
+decides recognition. Measured over 100 neutral characters with the shipped
+models:
 
 | pen / ink | 3.5 % | 4.5 % | 5.0 % | 5.5 % | 6.5 % | 8.0 % | 12 % | 16 % |
 |---|---|---|---|---|---|---|---|---|
@@ -275,20 +278,14 @@ character**, not in points — and that ratio decides recognition. Measured over
 the cliff: past ~9 % the strokes merge and the model reads the blobs —
 中 → 申, 口 → 田, 日 → 目.)
 
-A flat `RecognitionModel.strokeWidth` (14 pt) is 12.6 % of a character written
-at a third of the 370 pt canvas — the broken range — which is why a small
-drawing of 中 came back as 申 in Simplified mode while Traditional (whose model
-happens to hold on longer) still read it. `RasterPen.width(for:cap:)` therefore
-caps the **rasterized** pen at `RasterPen.maxFractionOfInk` (5 %) of the ink's
-longer side; ink at least 76 % of the canvas keeps the full 14 pt pen, so large
-drawings render exactly as before. Only the raster is thinned — the on-screen
-pen stays at 14 pt for comfortable finger drawing (and a live cap would change
-the ink's thickness mid-stroke as the bounding box grows) — but the stroke
-*centerlines*, i.e. the shape being recognized, are identical either way.
-
-The rule lives in `hanviet/StrokeCollector.swift` (not the view) so it stays
-host-testable: `scripts/stroke_collector_test.sh` pins the crossover, the
-degenerate cases (a dot, no ink) and the longer-side measurement.
+At 14 pt that cliff only comes into reach for small writing: a character as tall
+as a third of the 370 pt canvas is 12.6 % pen (a hand-drawn 中 there scores
+中 55 % / 申 33 %), and at a quarter of the canvas it is 17 % (the models read
+呻/申). Half a canvas or more is ≤ 8 % and solid. So the raster is drawn at the
+user's pen width as-is — no adjustment. A `RasterPen` cap at 5 % of the ink was
+implemented and then removed again: the reported 中 → 申 failure turned out to be
+the unpainted raster edge below, not the pen, and the app tests solidly at the
+sizes people actually write at.
 
 `RasterCanvas.pixelSize(for:)` handles the other half of the rasterization: the
 canvas is **rounded up to whole pixels** before rendering. The layout hands the
@@ -566,10 +563,9 @@ card maps to a real entry.
 Stroke separation regression test (two strokes used to merge into one): the
 unit test compiles the production `hanviet/StrokeCollector.swift` unchanged and
 asserts that a second stroke starting right after `endStroke()` never extends
-the first one — it also pins `RasterPen` and `RasterCanvas` (the pen-width cap
-and the whole-pixel bitmap from 3.6): the crossover, the degenerate cases (a
-dot, no ink), the longer-side measurement, and the rounding/capping of the
-raster size. In-simulator end-to-end checks:
+the first one — it also pins `RasterCanvas` (the whole-pixel bitmap from 3.6):
+the rounding, the per-axis rounding, an already-whole canvas, and the 768 px
+long-edge cap. In-simulator end-to-end checks:
 
 ```bash
 xcrun simctl launch booted com.tontran76.hanviet -HCCRAutoStrokeTest

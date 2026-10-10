@@ -14,10 +14,9 @@
 //    the whole gesture is swallowed. No stroke can therefore ever span a
 //    keyboard-driven resize of the canvas.
 //  * `CanvasRenderer.image(for:size:)` reproduces what the user sees (white
-//    paper, black round-cap strokes) for the native preprocessing, with one
-//    deliberate difference: the rasterized pen is capped at
-//    `RasterPen.maxFractionOfInk` of the ink, because the model sees the pen
-//    *relative to the character* — see `RasterPen` and docs/BUILD.md §3.6.
+//    paper, black round-cap strokes at the drawn pen width) for the native
+//    preprocessing — see docs/BUILD.md §3.6 for what that pen width means to
+//    the recognizer.
 //
 
 import SwiftUI
@@ -33,11 +32,12 @@ enum CanvasRenderer {
         // dark pixels would be mistaken for ink).
         let renderSize = RasterCanvas.pixelSize(for: size)
 
-        // The pen is drawn at `strokeWidth` on screen but rasterized at the
-        // width the recognizer expects for this drawing's size — see `RasterPen`
-        // (a flat pen is too thick relative to a small character, which used to
-        // turn 中 into 申).
-        let penWidth = RasterPen.width(for: strokes, cap: strokeWidth)
+        // The raster uses the pen the user draws with — no width adjustment.
+        // `preprocess.c` crops to the ink and scales it to 56 px, so the model
+        // sees the pen *relative to the character*; a very small drawing is
+        // therefore rasterized with a proportionally thick pen. Measured over
+        // 100 neutral characters that only starts to matter below ~25 % of the
+        // canvas (see docs/BUILD.md §3.6).
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1  // raw pixels == logical size; avoids double scaling
@@ -53,7 +53,7 @@ enum CanvasRenderer {
             let cg = ctx.cgContext
             cg.setStrokeColor(UIColor.black.cgColor)
             cg.setFillColor(UIColor.black.cgColor)
-            cg.setLineWidth(penWidth * widthScale)
+            cg.setLineWidth(strokeWidth * widthScale)
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
 
@@ -61,7 +61,7 @@ enum CanvasRenderer {
                 guard let first = stroke.points.first else { continue }
                 if stroke.points.count == 1 {
                     // Single tap: a round dot (a zero-length line may not fill).
-                    let r = penWidth * widthScale / 2
+                    let r = strokeWidth * widthScale / 2
                     let cx = first.x * widthScale
                     let cy = first.y * heightScale
                     cg.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: 2 * r, height: 2 * r))

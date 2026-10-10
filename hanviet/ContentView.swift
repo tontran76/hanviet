@@ -555,11 +555,10 @@ final class RecognitionModel: ObservableObject {
     static let smallInkTestArgument = "-HCCRSmallInkTest"
 
     /// Regression test for the reported "simplified mode gets 中 wrong" bug: a
-    /// character written at about a third of the canvas used to be rasterized
-    /// with the full 14 pt pen — 12.6 % of the ink — which merges the strokes.
-    /// The simplified model then reads 中 as 申 (中 not even in its top five),
-    /// while the traditional one still gets it, so only Simplified looked
-    /// broken. `RasterPen` now thins the pen to 5 % of the ink for that case.
+    /// character written at about a third of the canvas must come back as 中 in
+    /// both scripts. (The cause turned out to be the raster bitmap's unpainted
+    /// last row/column — see `RasterCanvas` — not the pen width, which is why
+    /// the drawn pen is rasterized as-is.)
     /// Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRSmallInkTest
     /// and scrape the console for "[HCCR-SMALLINK]".
@@ -572,7 +571,7 @@ final class RecognitionModel: ObservableObject {
             for _ in 0..<50 where candidates.isEmpty {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
-            let pen = RasterPen.width(for: collector.strokes, cap: Self.strokeWidth)
+            let pen = Self.strokeWidth
             let simplifiedTop = candidates.first?.character ?? "-"
             NSLog("[HCCR-SMALLINK] simplified top=%@ (%.1f pt pen on %.0f pt of ink) -> %@",
                   simplifiedTop, pen, inkLongestSide,
@@ -1039,27 +1038,35 @@ struct ContentView: View {
             .accessibilityHidden(model.inputHint == nil)
     }
 
-    @ViewBuilder
+    /// Latency readout. Both lines are always laid out — blank placeholders
+    /// before the first inference — so the header, and therefore every component
+    /// below it, keeps its height when a value arrives. Same trick as
+    /// `inputHintView`.
     private var latencyChip: some View {
-        if let latency = model.latencyMs {
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(String(format: "%.2f ms", latency))
-                    .font(.system(.callout, design: .monospaced).weight(.semibold))
-                    .foregroundStyle(latency < 5 ? Color.green : Color.orange)
-                if let pre = model.preprocessMs, let inf = model.inferenceMs {
-                    Text(String(format: "prep %.2f · ncnn %.2f", pre, inf))
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(Color(.secondarySystemBackground)))
-        } else {
-            Text("latency —")
-                .font(.system(.callout, design: .monospaced))
+        VStack(alignment: .trailing, spacing: 2) {
+            Text(model.latencyMs.map { String(format: "%.2f ms", $0) } ?? "latency —")
+                .font(.system(.callout, design: .monospaced).weight(.semibold))
+                .foregroundStyle(latencyColor)
+            Text(latencyBreakdown)
+                .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(.secondary)
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(Color(.secondarySystemBackground)))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var latencyColor: Color {
+        guard let latency = model.latencyMs else { return .secondary }
+        return latency < 5 ? .green : .orange
+    }
+
+    /// "prep 0.79 · ncnn 1.88", or a blank line of the same height before the
+    /// first inference has run.
+    private var latencyBreakdown: String {
+        guard let pre = model.preprocessMs, let inf = model.inferenceMs else { return " " }
+        return String(format: "prep %.2f · ncnn %.2f", pre, inf)
     }
 
     /// Editable output text box: tapped candidates land here and the user can
