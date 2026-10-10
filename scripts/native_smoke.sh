@@ -2,7 +2,8 @@
 # Build and run the host-side engine smoke test (tests/engine_smoke.cpp).
 # Compiles the exact Layer 3 sources the iOS target uses (HandwrittenEngine.cpp
 # + preprocess.c) against the macOS slice of third_party/ncnn.xcframework and
-# runs the real INT8 model on synthetic strokes.
+# runs the real INT8 models on synthetic strokes — both the simplified model
+# (hanviet/Model) and the traditional one (hanviet/ModelTraditional).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -27,4 +28,10 @@ clang++ -std=gnu++20 -O2 \
     -framework ncnn -framework openmp \
     -o "$OUT"
 
-exec "$OUT" hanviet/Model
+echo "=== simplified model (3755 classes) ==="
+"$OUT" hanviet/Model model.ncnn.param model.ncnn.bin charset.json 3755
+
+echo
+echo "=== traditional model (4803 classes) ==="
+"$OUT" hanviet/ModelTraditional model-trad.ncnn.param model-trad.ncnn.bin charset-trad.json 4803
+

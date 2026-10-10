@@ -4,7 +4,12 @@
 //  does, links the macOS slice of ncnn.xcframework, and runs the real model
 //  on synthetic strokes. Not shipped with the app.
 //
-//  Build & run: scripts/native_smoke.sh
+//  Build & run: scripts/native_smoke.sh  (runs both shipped models)
+//
+//  Usage: engine_smoke [dir [param [bin [charset [expectedClasses]]]]]
+//    defaults: hanviet/Model model.ncnn.param model.ncnn.bin charset.json 3755
+//    traditional: hanviet/ModelTraditional model-trad.ncnn.param
+//                 model-trad.ncnn.bin charset-trad.json 4803
 
 #include <chrono>
 #include <cstdio>
@@ -34,16 +39,23 @@ void printCandidates(const char* label, const hccr::Prediction& p, double totalM
 
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : "hanviet/Model";
+    const std::string paramName = argc > 2 ? argv[2] : "model.ncnn.param";
+    const std::string binName = argc > 3 ? argv[3] : "model.ncnn.bin";
+    const std::string charsetName = argc > 4 ? argv[4] : "charset.json";
+    const size_t expectedClasses = argc > 5 ? static_cast<size_t>(std::stoul(argv[5])) : 3755;
+
+    std::printf("model: %s/%s (charset %s, expect %zu classes)\n",
+                dir.c_str(), paramName.c_str(), charsetName.c_str(), expectedClasses);
 
     hccr::HandwrittenEngine engine;
-    if (!engine.load(dir + "/model.ncnn.param", dir + "/model.ncnn.bin",
-                     dir + "/charset.json")) {
+    if (!engine.load(dir + "/" + paramName, dir + "/" + binName,
+                     dir + "/" + charsetName)) {
         std::printf("LOAD FAILED: %s\n", engine.lastError().c_str());
         return 1;
     }
     std::printf("engine loaded, classes=%zu\n", engine.numClasses());
-    if (engine.numClasses() != 3755) {
-        std::printf("FAIL: expected 3755 classes\n");
+    if (engine.numClasses() != expectedClasses) {
+        std::printf("FAIL: expected %zu classes\n", expectedClasses);
         return 1;
     }
 

@@ -13,8 +13,11 @@
 //    strokes: the first touch only asks the owner to dismiss the keyboard, and
 //    the whole gesture is swallowed. No stroke can therefore ever span a
 //    keyboard-driven resize of the canvas.
-//  * `CanvasRenderer.image(for:size:)` reproduces exactly what the user sees
-//    (white paper, black round-cap strokes) for the native preprocessing.
+//  * `CanvasRenderer.image(for:size:)` reproduces what the user sees (white
+//    paper, black round-cap strokes) for the native preprocessing, with one
+//    deliberate difference: the rasterized pen is capped at
+//    `RasterPen.maxFractionOfInk` of the ink, because the model sees the pen
+//    *relative to the character* — see `RasterPen` and docs/BUILD.md §3.6.
 //
 
 import SwiftUI
@@ -22,19 +25,19 @@ import UIKit
 
 /// Converts strokes into the `UIImage` fed to the native engine.
 enum CanvasRenderer {
-    /// Render size cap (pixels on the long edge). The C preprocessing crops and
-    /// downsamples to 64×64 anyway; 768 px keeps rasterization well under 1 ms.
-    static let maxRasterDimension: CGFloat = 768
-
     static func image(for strokes: [Stroke], size: CGSize, strokeWidth: CGFloat) -> UIImage? {
         guard size.width > 1, size.height > 1, !strokes.isEmpty else { return nil }
 
-        var renderSize = size
-        let longest = max(size.width, size.height)
-        if longest > maxRasterDimension {
-            let scale = maxRasterDimension / longest
-            renderSize = CGSize(width: size.width * scale, height: size.height * scale)
-        }
+        // Whole-pixel bitmap (see `RasterCanvas.pixelSize`: a fractional canvas
+        // size would otherwise leave the last row/column unpainted, and those
+        // dark pixels would be mistaken for ink).
+        let renderSize = RasterCanvas.pixelSize(for: size)
+
+        // The pen is drawn at `strokeWidth` on screen but rasterized at the
+        // width the recognizer expects for this drawing's size — see `RasterPen`
+        // (a flat pen is too thick relative to a small character, which used to
+        // turn 中 into 申).
+        let penWidth = RasterPen.width(for: strokes, cap: strokeWidth)
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1  // raw pixels == logical size; avoids double scaling
@@ -50,7 +53,7 @@ enum CanvasRenderer {
             let cg = ctx.cgContext
             cg.setStrokeColor(UIColor.black.cgColor)
             cg.setFillColor(UIColor.black.cgColor)
-            cg.setLineWidth(strokeWidth * widthScale)
+            cg.setLineWidth(penWidth * widthScale)
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
 
@@ -58,7 +61,7 @@ enum CanvasRenderer {
                 guard let first = stroke.points.first else { continue }
                 if stroke.points.count == 1 {
                     // Single tap: a round dot (a zero-length line may not fill).
-                    let r = strokeWidth * widthScale / 2
+                    let r = penWidth * widthScale / 2
                     let cx = first.x * widthScale
                     let cy = first.y * heightScale
                     cg.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: 2 * r, height: 2 * r))

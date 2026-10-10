@@ -3,8 +3,9 @@
 # (DictionaryDatabase, LookupSession)
 # logic — including the display-form pinyin, Hán-Việt readings and
 # frequent-word lists the consolidated entries table carries, and the rule
-# that places a box's traditional spellings (TraditionalForms).
+# that places a box's other-script spellings (AlternateForms).
 # Compiles the production hanviet/Segmenter.swift,
+# hanviet/ScriptDetector.swift,
 # hanviet/DictionaryDatabase.swift and hanviet/LookupSession.swift
 # unchanged, so the code under test is exactly what the app ships.
 #
@@ -28,6 +29,7 @@ else
 fi
 
 swiftc -O hanviet/Segmenter.swift \
+  hanviet/ScriptDetector.swift \
   hanviet/DictionaryDatabase.swift \
   hanviet/LookupSession.swift tests/segmenter_test.swift -o "$OUT"
 

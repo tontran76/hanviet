@@ -52,10 +52,10 @@ nonisolated struct DictionaryDatabase: Sendable {
 
     // MARK: - Queries
 
-    /// Exact matches for `word`, looked up in *both* Han columns (the model's
-    /// charset is simplified, but the text box is freely editable, so a
-    /// traditional spelling must resolve too). Deduplicated by row id,
-    /// simplified hits first. Hán-Việt readings ride along in the row.
+    /// Exact matches for `word`, looked up in *both* Han columns (the two
+    /// models' charsets are per-script, but the text box is freely editable,
+    /// so either spelling must resolve). Deduplicated by row id, simplified
+    /// hits first. Hán-Việt readings ride along in the row.
     func entries(matching word: String) -> [DictEntry] {
         guard !word.isEmpty else { return [] }
         var seen: Set<Int64> = []

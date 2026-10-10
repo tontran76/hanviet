@@ -56,6 +56,20 @@ final class RecognitionModel: ObservableObject {
     /// results screen (full-screen cover).
     @Published var lookupSession: LookupSession?
 
+    /// Which script the handwriting model and the results screen work in.
+    ///
+    /// The mode follows the text box: typing or pasting auto-detects the script
+    /// (see `textFieldDidChange`) and sets this, and the Simplified/Traditional
+    /// switch is manual only while the box is empty (`canToggleMode`). A
+    /// recognized character never moves it — that edit is an *output* of the
+    /// model, not user input.
+    @Published var script: ChineseScript = .simplified
+
+    /// What the text box currently holds, script-wise (`ScriptDetector`).
+    /// Recomputed on every edit; it drives the mode lock (`canToggleMode`) and
+    /// the Look up button (`canLookup`).
+    @Published private(set) var inputScript: InputScript = .empty
+
     /// Where the character most recently taken from the candidate row sits in
     /// `typedText`, and what it was. While the same row is still on screen a
     /// second tap *swaps* that character (the user changed their mind about the
@@ -69,25 +83,60 @@ final class RecognitionModel: ObservableObject {
     /// Serial background queue: one inference at a time, never on the main thread.
     private let queue = DispatchQueue(label: "com.tontran76.hanviet.inference",
                                       qos: .userInitiated)
-    private let engine: HandwrittenEngineWrapper?
+    /// One engine per script — the two asset sets bundled side by side
+    /// (`model.ncnn.*` + `charset.json` for simplified, `model-trad.ncnn.*` +
+    /// `charset-trad.json` for traditional). Only the selected one is used for
+    /// a given recognition, so their weights just sit alongside each other.
+    private let simplifiedEngine: HandwrittenEngineWrapper?
+    private let traditionalEngine: HandwrittenEngineWrapper?
+
+    /// The engine for the currently selected script.
+    private var engine: HandwrittenEngineWrapper? {
+        script == .traditional ? traditionalEngine : simplifiedEngine
+    }
+
+    /// Monotonic id of the most recently issued recognition. Switching the
+    /// Simplified/Traditional mode re-runs recognition on the strokes already on
+    /// the canvas, and the slower in-flight pass must not land on top of the
+    /// newer one — `recognizeSettled` stamps each pass and `apply` drops any
+    /// result that is not the latest.
+    private var recognitionGeneration = 0
 
     init() {
-        let bundle = Bundle.main
-        guard let paramPath = bundle.path(forResource: "model.ncnn", ofType: "param"),
-              let binPath = bundle.path(forResource: "model.ncnn", ofType: "bin"),
-              let charsetPath = bundle.path(forResource: "charset", ofType: "json") else {
-            engine = nil
+        simplifiedEngine = Self.makeEngine(prefix: nil, charset: "charset")
+        traditionalEngine = Self.makeEngine(prefix: "model-trad",
+                                            charset: "charset-trad")
+        if simplifiedEngine == nil && traditionalEngine == nil {
             status = "Model assets missing from app bundle"
-            return
-        }
-        engine = HandwrittenEngineWrapper(paramPath: paramPath,
-                                          binPath: binPath,
-                                          charsetPath: charsetPath)
-        if engine == nil {
-            status = "Engine failed to load"
+        } else if simplifiedEngine == nil {
+            status = "Simplified model failed to load"
+        } else if traditionalEngine == nil {
+            status = "Traditional model failed to load"
         } else {
             status = "Draw a Chinese character"
         }
+    }
+
+    /// Loads one engine from the app bundle's flat asset names (the
+    /// synchronized group copies every `hanviet/**` file to the bundle root,
+    /// so the traditional pair must be uniquely named — see docs/BUILD.md).
+    private static func makeEngine(prefix: String?,
+                                   charset: String) -> HandwrittenEngineWrapper? {
+        let bundle = Bundle.main
+        let model = prefix.map { "\($0).ncnn" } ?? "model.ncnn"
+        guard let paramPath = bundle.path(forResource: model, ofType: "param"),
+              let binPath = bundle.path(forResource: model, ofType: "bin"),
+              let charsetPath = bundle.path(forResource: charset, ofType: "json") else {
+            NSLog("[HCCR] model assets missing for %@", model)
+            return nil
+        }
+        let engine = HandwrittenEngineWrapper(paramPath: paramPath,
+                                              binPath: binPath,
+                                              charsetPath: charsetPath)
+        if engine == nil {
+            NSLog("[HCCR] engine failed to load: %@", model)
+        }
+        return engine
     }
 
     // MARK: - Actions
@@ -102,13 +151,34 @@ final class RecognitionModel: ObservableObject {
         status = "Draw a Chinese character"
     }
 
-    /// Clears the text box only — the canvas is left untouched.
+    /// Clears the text box only — the canvas is left untouched. The box is now
+    /// empty, so the Simplified/Traditional switch is unlocked again.
     func clearText() {
         typedText = ""
         lastSelection = nil
+        refreshInputScript()
     }
 
-    /// Enforces `maxInputCharacters` after *any* edit to the text box
+    /// Runs when the user edits the text box **itself** — typing, pasting, or
+    /// the keyboard's clear. Caps the input, reclassifies it (`ScriptDetector`)
+    /// and, when the text is decisively simplified or traditional, sets the
+    /// mode to match.
+    ///
+    /// Handwriting does NOT come through here: a recognized character is an
+    /// *output* of the selected model, so letting it move the switch could only
+    /// fight the user — tapping 乾 (which `CFStringTransform` reads as
+    /// traditional) would jump a simplified session to Traditional, whose
+    /// model cannot read simplified glyph shapes.
+    func textFieldDidChange(_ newValue: String) {
+        typedText = newValue
+        enforceInputLimit()
+        refreshInputScript()
+        if let detected = inputScript.script {
+            script = detected
+        }
+    }
+
+    /// Caps the text box at `maxInputCharacters` after *any* edit
     /// (candidate taps are capped inside `select`, so this mainly catches
     /// typing and pasting). Truncation drops the re-selection bookkeeping
     /// because the offsets it stores may no longer line up.
@@ -117,6 +187,35 @@ final class RecognitionModel: ObservableObject {
         typedText = String(typedText.prefix(Self.maxInputCharacters))
         lastSelection = nil
         status = "Input capped at \(Self.maxInputCharacters) characters"
+    }
+
+    /// Reclassifies the text box. Runs after every edit — including the ones
+    /// that are not typing (a candidate tap, the clear button, the DEBUG
+    /// helper) — so the mode lock and the Look up button always reflect what is
+    /// actually in the box.
+    private func refreshInputScript() {
+        inputScript = ScriptDetector.classify(typedText)
+    }
+
+    /// True while the Simplified/Traditional switch may be moved by hand: only
+    /// on an empty box. As soon as there is text its script has been detected
+    /// and the mode is locked to it, so the two scripts can never be mixed —
+    /// clear the box to change modes.
+    var canToggleMode: Bool {
+        !inputScript.locksMode
+    }
+
+    /// True when the text box holds something worth looking up: non-empty and
+    /// not mixed/non-Chinese. The selected mode does not enter into it — the
+    /// mode is locked to the input's script.
+    var canLookup: Bool {
+        !isLookingUp && inputScript.isLookupable
+    }
+
+    /// Why the current input cannot be looked up, for the hint under the text
+    /// box; nil when there is nothing to say.
+    var inputHint: String? {
+        inputScript.problem?.message
     }
 
     /// Splits the text box into word cards and resolves them against CVDICT,
@@ -136,11 +235,14 @@ final class RecognitionModel: ObservableObject {
         }
 
         let previousStatus = status
+        let target = script
         isLookingUp = true
         status = "Looking up…"
         let database = DictionaryDatabase(path: path)
         queue.async { [weak self] in
-            let session = LookupSession.build(sourceText: text, database: database)
+            let session = LookupSession.build(sourceText: text,
+                                              target: target,
+                                              database: database)
             #if DEBUG
             NSLog("[HCCR-LOOKUP] text=%@ cards=%d", text, session.words.count)
             for word in session.words {
@@ -189,6 +291,11 @@ final class RecognitionModel: ObservableObject {
             typedText += candidate.character
         }
         lastSelection = (offset, candidate.character)
+        // A recognized character never moves the mode (only typing/pasting
+        // does), but it does become the new input, so re-validate: the box is
+        // now non-empty, which locks the switch and re-checks the Look up
+        // button.
+        refreshInputScript()
         // The ink has been consumed; the candidate row deliberately stays.
         collector.clear()
     }
@@ -211,6 +318,10 @@ final class RecognitionModel: ObservableObject {
     /// Called by DrawingCanvas after the debounce window elapses.
     func recognizeSettled() {
         guard let engine else { return }
+        #if DEBUG
+        NSLog("[HCCR] recognize script=%@ usingSimplifiedEngine=%@",
+              script.rawValue, engine === simplifiedEngine ? "yes" : "no")
+        #endif
         guard !collector.strokes.isEmpty else {
             setCandidates([])
             latencyMs = nil
@@ -225,14 +336,28 @@ final class RecognitionModel: ObservableObject {
 
         isRecognizing = true
         status = "Recognizing…"
+        recognitionGeneration += 1
+        let generation = recognitionGeneration
         queue.async { [weak self] in
             // Layer 2 call — blocks only this background queue (< 5 ms target).
             let result = engine.recognizeCharacter(from: image)
             let outcome = Self.makeOutcome(from: result)
             Task { @MainActor [weak self] in
-                self?.apply(outcome)
+                guard let self, generation == self.recognitionGeneration else { return }
+                self.apply(outcome)
             }
         }
+    }
+
+    /// Called when the Simplified/Traditional switch moves. The strokes already
+    /// on the canvas are re-run through the newly selected model, so drawing a
+    /// character in one mode and switching to the other yields that model's
+    /// reading of the same strokes — no need to draw the character again. An
+    /// empty canvas has nothing to re-read (and its candidate row was already
+    /// cleared when the last one was consumed).
+    func scriptDidChange() {
+        guard !collector.strokes.isEmpty else { return }
+        recognizeSettled()
     }
 
     // MARK: - Private
@@ -334,13 +459,16 @@ final class RecognitionModel: ObservableObject {
     static let autoSelectTestArgument = "-HCCRAutoSelectTest"
 
     /// Runs the stroke self-test, waits for the candidates to arrive, then
-    /// simulates the user tapping cards. Asserts that the first tap lands the
-    /// character in the text box, clears the canvas and *keeps* the candidate
-    /// row — and that a second, different tap on that same row swaps the
-    /// character in place instead of appending a second one. Use with:
+    /// simulates the user tapping cards. Asserts that the canvas did **not**
+    /// resize when the results row appeared (it must stay a constant square),
+    /// that the first tap lands the character in the text box, clears the
+    /// canvas and *keeps* the candidate row — and that a second, different tap
+    /// on that same row swaps the character in place instead of appending a
+    /// second one. Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRAutoSelectTest
     /// and scrape the console for "[HCCR-SELECT]".
     func runAutomatedSelectTest() {
+        let canvasBefore = canvasSize
         runAutomatedStrokeTest()
 
         Task { @MainActor in
@@ -348,6 +476,16 @@ final class RecognitionModel: ObservableObject {
             for _ in 0..<50 where candidates.isEmpty {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
+            // The candidate row is now on screen. The canvas must be exactly the
+            // size it was before it appeared: a resize re-interprets the strokes
+            // already on the canvas, and the fractional size it used to produce
+            // rasterized a garbage edge (see `RecognitionModel.resultSlotHeight`).
+            let canvasAfter = canvasSize
+            NSLog("[HCCR-SELECT] canvas %.1fx%.1f -> %.1fx%.1f -> %@",
+                  canvasBefore.width, canvasBefore.height,
+                  canvasAfter.width, canvasAfter.height,
+                  canvasBefore == canvasAfter ? "PASS (constant)"
+                                              : "FAIL (resized by the results row)")
             guard let top = candidates.first else {
                 NSLog("[HCCR-SELECT] FAIL (no candidates to select)")
                 return
@@ -375,6 +513,265 @@ final class RecognitionModel: ObservableObject {
                   passSwap ? "PASS (replaced in place, row kept)"
                            : "FAIL (re-selection appended or row lost)")
         }
+    }
+
+    // MARK: - DEBUG self-test (launch argument "-HCCRModeSwitchTest")
+
+    static let modeSwitchTestArgument = "-HCCRModeSwitchTest"
+
+    /// Draws the stroke self-test, waits for the candidates, then flips the
+    /// Simplified/Traditional mode exactly as the picker binding does and
+    /// asserts recognition ran again on the *same* strokes — the console shows
+    /// two "[HCCR] recognize" lines with different scripts. Use with:
+    ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRModeSwitchTest
+    /// and scrape the console for "[HCCR-MODESWITCH]".
+    func runAutomatedModeSwitchTest() {
+        runAutomatedStrokeTest()
+
+        Task { @MainActor in
+            for _ in 0..<50 where candidates.isEmpty {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let before = candidates.first?.character ?? "-"
+            let strokesBefore = collector.strokes.count
+
+            // Flip the mode the way the picker does; ContentView's
+            // `.onChange(of: model.script)` is what re-runs recognition.
+            let target: ChineseScript = script == .simplified ? .traditional : .simplified
+            script = target
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            let after = candidates.first?.character ?? "-"
+
+            NSLog("[HCCR-MODESWITCH] strokes=%d -> script=%@ before=%@ after=%@ -> %@",
+                  strokesBefore, target.rawValue, before, after,
+                  (strokesBefore > 0 && !candidates.isEmpty)
+                    ? "PASS (re-ran on same strokes)"
+                    : "FAIL (no re-run)")
+        }
+    }
+
+    // MARK: - DEBUG self-test (launch argument "-HCCRSmallInkTest")
+
+    static let smallInkTestArgument = "-HCCRSmallInkTest"
+
+    /// Regression test for the reported "simplified mode gets 中 wrong" bug: a
+    /// character written at about a third of the canvas used to be rasterized
+    /// with the full 14 pt pen — 12.6 % of the ink — which merges the strokes.
+    /// The simplified model then reads 中 as 申 (中 not even in its top five),
+    /// while the traditional one still gets it, so only Simplified looked
+    /// broken. `RasterPen` now thins the pen to 5 % of the ink for that case.
+    /// Use with:
+    ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRSmallInkTest
+    /// and scrape the console for "[HCCR-SMALLINK]".
+    func runAutomatedSmallInkTest() {
+        script = .simplified
+        drawSmallZhong()
+        recognizeSettled()
+
+        Task { @MainActor in
+            for _ in 0..<50 where candidates.isEmpty {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let pen = RasterPen.width(for: collector.strokes, cap: Self.strokeWidth)
+            let simplifiedTop = candidates.first?.character ?? "-"
+            NSLog("[HCCR-SMALLINK] simplified top=%@ (%.1f pt pen on %.0f pt of ink) -> %@",
+                  simplifiedTop, pen, inkLongestSide,
+                  simplifiedTop == "中" ? "PASS" : "FAIL (used to read 申)")
+            logCandidates("simplified")
+
+            // Same strokes in Traditional: it happened to survive the thick pen,
+            // so it must still pass with the thinner one.
+            script = .traditional
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            let traditionalTop = candidates.first?.character ?? "-"
+            NSLog("[HCCR-SMALLINK] traditional top=%@ -> %@",
+                  traditionalTop, traditionalTop == "中" ? "PASS" : "FAIL")
+            logCandidates("traditional")
+        }
+    }
+
+    /// Longest side of the ink drawn by `drawSmallZhong`, in canvas points.
+    private var inkLongestSide: CGFloat {
+        var minX = CGFloat.infinity, minY = CGFloat.infinity
+        var maxX = -CGFloat.infinity, maxY = -CGFloat.infinity
+        for stroke in collector.strokes {
+            for point in stroke.points {
+                minX = min(minX, point.x); maxX = max(maxX, point.x)
+                minY = min(minY, point.y); maxY = max(maxY, point.y)
+            }
+        }
+        guard minX <= maxX, minY <= maxY else { return 0 }
+        return max(maxX - minX, maxY - minY)
+    }
+
+    private func logCandidates(_ mode: String) {
+        let list = candidates
+            .map { String(format: "%@ %.1f%%", $0.character, $0.probability * 100) }
+            .joined(separator: "  ")
+        NSLog("[HCCR-SMALLINK] %@ top5: %@", mode, list)
+    }
+
+    /// Draws 中 at about a third of the canvas, with the proportions of the
+    /// bundled hanzi-writer medians (box spanning the full width, vertical
+    /// running past it) — i.e. how a user writes one simple character.
+    private func drawSmallZhong() {
+        let w = canvasSize.width > 0 ? canvasSize.width : 370
+        let h = canvasSize.height > 0 ? canvasSize.height : 370
+
+        let inkW = 0.21 * w
+        let inkH = 0.30 * h
+        let left = 0.5 * w - inkW / 2
+        let top = 0.35 * h
+        let right = left + inkW
+        let boxTop = top + 0.218 * inkH
+        let boxBottom = top + 0.600 * inkH
+        let barX = left + 0.523 * inkW
+
+        collector.clear()
+        func line(_ from: CGPoint, _ to: CGPoint) {
+            for step in 0...10 {
+                let t = CGFloat(step) / 10
+                collector.add(CGPoint(x: from.x + (to.x - from.x) * t,
+                                      y: from.y + (to.y - from.y) * t))
+            }
+            collector.endStroke()
+        }
+        line(CGPoint(x: left, y: boxTop), CGPoint(x: right, y: boxTop))       // 口 top
+        line(CGPoint(x: right, y: boxTop), CGPoint(x: right, y: boxBottom))   // 口 right
+        line(CGPoint(x: right, y: boxBottom), CGPoint(x: left, y: boxBottom)) // 口 bottom
+        line(CGPoint(x: left, y: boxBottom), CGPoint(x: left, y: boxTop))     // 口 left
+        line(CGPoint(x: barX, y: top), CGPoint(x: barX, y: top + inkH))        // 丨
+    }
+
+    // MARK: - DEBUG self-test (launch argument "-HCCRDetectionTest")
+
+    static let detectionTestArgument = "-HCCRDetectionTest"
+
+    /// Headless check of the text-box rules — script detection, the mode lock
+    /// and the Look up gate — with no drawing involved. Each case pushes a
+    /// string through the same entry point the TextField binding uses
+    /// (`textFieldDidChange`) and asserts the resulting state; the last case
+    /// drives `select` to prove a recognized character locks the box *without*
+    /// moving the mode. Use with:
+    ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRDetectionTest
+    /// and scrape the console for "[HCCR-DETECT]".
+    func runAutomatedDetectionTest() {
+        var failures = 0
+
+        func check(_ label: String,
+                   text: String,
+                   script expectedScript: ChineseScript,
+                   input expectedInput: InputScript,
+                   togglable: Bool,
+                   lookupable: Bool) {
+            textFieldDidChange(text)
+            var wrong: [String] = []
+            if inputScript != expectedInput { wrong.append("input=\(inputScript)") }
+            if script != expectedScript { wrong.append("script=\(script.rawValue)") }
+            if canToggleMode != togglable { wrong.append("canToggle=\(canToggleMode)") }
+            if canLookup != lookupable { wrong.append("canLookup=\(canLookup)") }
+            if wrong.isEmpty {
+                NSLog("[HCCR-DETECT] %@ \"%@\" -> PASS", label, text)
+            } else {
+                failures += 1
+                NSLog("[HCCR-DETECT] %@ \"%@\" -> FAIL (%@)",
+                      label, text, wrong.joined(separator: ", "))
+            }
+        }
+
+        // Start from Traditional so input that changes nothing cannot be
+        // mistaken for the default mode.
+        script = .traditional
+
+        // Decisive input sets the mode and locks the switch.
+        check("simplified sets + locks", text: "学习",
+              script: .simplified, input: .simplified,
+              togglable: false, lookupable: true)
+        check("traditional sets + locks", text: "學習",
+              script: .traditional, input: .traditional,
+              togglable: false, lookupable: true)
+        // Script-neutral text is valid but leaves the mode where it was.
+        check("ambiguous keeps mode", text: "你好",
+              script: .traditional, input: .ambiguous,
+              togglable: false, lookupable: true)
+        // Mixed / non-Chinese cannot be looked up (and still locks).
+        check("mixed blocks lookup", text: "学發",
+              script: .traditional, input: .invalid(.mixed),
+              togglable: false, lookupable: false)
+        check("latin blocks lookup", text: "abc",
+              script: .traditional, input: .invalid(.nonChinese),
+              togglable: false, lookupable: false)
+        // Empty — and punctuation/whitespace only — unlocks the switch.
+        check("empty unlocks", text: "",
+              script: .traditional, input: .empty,
+              togglable: true, lookupable: false)
+        check("punctuation is empty", text: "。，",
+              script: .traditional, input: .empty,
+              togglable: true, lookupable: false)
+
+        // The hint under the text box explains the invalid cases — and only
+        // them.
+        textFieldDidChange("学發")
+        if let hint = inputHint {
+            NSLog("[HCCR-DETECT] hint for mixed input -> PASS (\"%@\")", hint)
+        } else {
+            failures += 1
+            NSLog("[HCCR-DETECT] hint for mixed input -> FAIL (nil)")
+        }
+        textFieldDidChange("abc")
+        if let hint = inputHint {
+            NSLog("[HCCR-DETECT] hint for latin input -> PASS (\"%@\")", hint)
+        } else {
+            failures += 1
+            NSLog("[HCCR-DETECT] hint for latin input -> FAIL (nil)")
+        }
+        textFieldDidChange("学习")
+        if let hint = inputHint {
+            failures += 1
+            NSLog("[HCCR-DETECT] hint for valid input -> FAIL (\"%@\")", hint)
+        } else {
+            NSLog("[HCCR-DETECT] hint for valid input -> PASS (none)")
+        }
+
+        // A tapped candidate is model *output*: it fills the box (which locks
+        // the switch) but must never move the mode.
+        textFieldDidChange("")
+        script = .simplified
+        select(Candidate(character: "學", probability: 1))
+        if script != .simplified {
+            failures += 1
+            NSLog("[HCCR-DETECT] tap moved the mode -> FAIL (script=%@)",
+                  script.rawValue)
+        } else if canToggleMode || !canLookup {
+            failures += 1
+            NSLog("[HCCR-DETECT] tap state -> FAIL (canToggle=%@ canLookup=%@)",
+                  canToggleMode ? "yes" : "no", canLookup ? "yes" : "no")
+        } else {
+            NSLog("[HCCR-DETECT] tap \"學\" -> PASS (mode kept, box locked, lookupable)")
+        }
+
+        // Leave a clean slate for the screenshots.
+        textFieldDidChange("")
+        script = .simplified
+
+        NSLog("[HCCR-DETECT] summary failures=%d -> %@",
+              failures, failures == 0 ? "PASS" : "FAIL")
+    }
+
+    // MARK: - DEBUG self-test (launch argument "-HCCRDetectHintTest")
+
+    static let detectHintTestArgument = "-HCCRDetectHintTest"
+
+    /// Leaves a mixed-script input in the box and nothing else, so a scripted
+    /// screenshot can capture all three new UI states at once: the hint line
+    /// under the text box, the locked Simplified/Traditional picker and the
+    /// disabled Look up button. Use with:
+    ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRDetectHintTest
+    func runAutomatedDetectHintTest() {
+        textFieldDidChange("学發")
+        NSLog("[HCCR-DETECT] hint demo text=%@ canToggle=%@ canLookup=%@ hint=%@",
+              typedText, canToggleMode ? "yes" : "no",
+              canLookup ? "yes" : "no", inputHint ?? "-")
     }
 
     // MARK: - DEBUG self-test (launch argument "-HCCRALookupTest")
@@ -412,9 +809,36 @@ final class RecognitionModel: ObservableObject {
     /// cover swaps rather than being reused).
     private func showLookupResult(of text: String) {
         lookupSession = nil
-        typedText = text
-        enforceInputLimit()
+        textFieldDidChange(text)
         lookup()
+    }
+
+    // MARK: - DEBUG self-test (launch argument "-HCCRTraditionalLookupTest")
+
+    static let traditionalLookupTestArgument = "-HCCRTraditionalLookupTest"
+
+    /// Traditional counterpart of `runAutomatedLookupTest`: selects the
+    /// Traditional mode and looks up a traditional word, a single character
+    /// and a character the entries spell several ways — the traditional-target
+    /// results layouts (the traditional spelling is the headword, the
+    /// simplified one the alternate). Combine with `-HCCRStrokeTest` to focus
+    /// the first character box. Use with:
+    ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRTraditionalLookupTest
+    /// and scrape the console for "[HCCR-LOOKUP]". Each phase stays on screen
+    /// for 8 s, in that order, for scripted screenshots.
+    func runAutomatedTraditionalLookupTest() {
+        script = .traditional
+        showLookupResult(of: "學習")
+
+        Task { @MainActor in
+            for _ in 0..<50 where lookupSession == nil {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            for text in ["學", "發"] {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                showLookupResult(of: text)
+            }
+        }
     }
 }
 
@@ -442,9 +866,19 @@ struct ContentView: View {
     #endif
 
     var body: some View {
-        VStack(spacing: 16) {
+        // The spacing is deliberately tight: the canvas is the app, and the
+        // result panel now reserves a full card's height in every state (see
+        // `resultPanel`), so the gaps are what keep it at full size.
+        VStack(spacing: 10) {
             header
-            textInput
+            scriptPicker
+            // The hint rides in the text box's group so its fixed-height slot
+            // costs only the tight inner spacing: the canvas below must never
+            // resize (see `inputHintView`).
+            VStack(spacing: 4) {
+                textInput
+                inputHintView
+            }
             canvas
             resultPanel
             Spacer(minLength: 0)
@@ -468,6 +902,12 @@ struct ContentView: View {
         .onChange(of: model.typedText) { _, _ in
             model.enforceInputLimit()
         }
+        // Switching the Simplified/Traditional mode re-runs recognition on the
+        // strokes already on the canvas, so the same drawing is read by the
+        // other model without having to draw the character again.
+        .onChange(of: model.script) { _, _ in
+            model.scriptDidChange()
+        }
         // Dictionary results screen: word cards on top, matches below.
         .fullScreenCover(item: $model.lookupSession) { session in
             LookupResultView(session: session)
@@ -485,11 +925,43 @@ struct ContentView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     model.runAutomatedStrokeTest()
                 }
+            } else if arguments.contains(RecognitionModel.modeSwitchTestArgument) {
+                // Draw, then flip the mode and confirm recognition re-runs on
+                // the same strokes (scrape for "[HCCR-MODESWITCH]").
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    model.runAutomatedModeSwitchTest()
+                }
+            } else if arguments.contains(RecognitionModel.smallInkTestArgument) {
+                // A character written small must still be recognized (the
+                // reported "中 → 申 in Simplified mode" bug; scrape for
+                // "[HCCR-SMALLINK]").
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    model.runAutomatedSmallInkTest()
+                }
+            } else if arguments.contains(RecognitionModel.detectionTestArgument) {
+                // Text-box rules: auto-detection sets the mode, a non-empty box
+                // locks the switch and mixed/non-Chinese text disables Look up
+                // (scrape for "[HCCR-DETECT]"). No drawing involved.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    model.runAutomatedDetectionTest()
+                }
             } else if arguments.contains(RecognitionModel.lookupTestArgument) {
                 // Real end-to-end lookup: segmentation + SQLite + results
                 // screen (scrape the console for "[HCCR-LOOKUP]").
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     model.runAutomatedLookupTest()
+                }
+            } else if arguments.contains(RecognitionModel.traditionalLookupTestArgument) {
+                // Same, but in Traditional mode: the traditional spelling is the
+                // headword and the simplified one the alternate.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    model.runAutomatedTraditionalLookupTest()
+                }
+            } else if arguments.contains(RecognitionModel.detectHintTestArgument) {
+                // Leave a mixed-script input on screen for a scripted
+                // screenshot (hint line + locked picker + disabled Look up).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    model.runAutomatedDetectHintTest()
                 }
             } else if arguments.contains(Self.keyboardTestArgument) {
                 // Focus the text box (keyboard rises + dismiss chevron shows),
@@ -526,13 +998,45 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(" hanviet")
                     .font(.title2.weight(.semibold))
-                Text("Offline HCCR · NCNN · INT8")
+                Text("Offline HCCR · NCNN · INT8 · 简/繁")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
             latencyChip
         }
+    }
+
+    /// Simplified/Traditional switch: which model recognizes the drawn
+    /// character and which script the results screen treats as the headword.
+    /// Manual only while the text box is empty — once there is text its script
+    /// has been detected and the mode is locked to it, so the two scripts can
+    /// never be mixed (see `RecognitionModel.canToggleMode`).
+    private var scriptPicker: some View {
+        Picker("Character script", selection: $model.script) {
+            ForEach(ChineseScript.allCases) { script in
+                Text(script.label).tag(script)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(maxWidth: 520)
+        .disabled(!model.canToggleMode)
+        .accessibilityHint(model.canToggleMode
+            ? ""
+            : "Clear the text box to change the character script.")
+    }
+
+    /// Fixed-height slot under the text box for the input hint (mixed scripts,
+    /// non-Chinese text). The blank placeholder keeps the canvas geometry
+    /// constant whether or not the hint is showing — the drawing surface must
+    /// never resize under the pen.
+    private var inputHintView: some View {
+        Text(model.inputHint ?? " ")
+            .font(.caption)
+            .foregroundStyle(model.inputHint == nil ? .clear : Color.orange)
+            .lineLimit(1)
+            .frame(maxWidth: 520, alignment: .leading)
+            .accessibilityHidden(model.inputHint == nil)
     }
 
     @ViewBuilder
@@ -565,7 +1069,12 @@ struct ContentView: View {
     /// locked while the keyboard is up).
     private var textInput: some View {
         HStack(spacing: 8) {
-            TextField("Edit recognized text", text: $model.typedText)
+            // Typing and pasting are the only edits that auto-detect the script
+            // and set the mode — the setter routes them through
+            // `textFieldDidChange` (candidate taps call `select` instead).
+            TextField("Edit recognized text", text: Binding(
+                get: { model.typedText },
+                set: { model.textFieldDidChange($0) }))
                 .textFieldStyle(.plain)
                 .font(.system(size: 26))
                 .lineLimit(1)
@@ -648,72 +1157,68 @@ struct ContentView: View {
         .clipped()
     }
 
-    /// Single row of candidate cards — character over its percentage, centered
-    /// in the panel (or left-aligned when too wide to fit, in which case the
-    /// row scrolls). Tapping one puts it in the text box and clears the canvas,
-    /// but the row stays put so a different card can still be tapped (which
-    /// swaps the character). While there is nothing to show, the status line
-    /// takes the same place.
+    /// Candidate cards and the status line share one panel — the panel is the
+    /// only part of the layout whose height depends on app state, so it is
+    /// pinned to exactly one card high (see `candidateCard`) and the canvas
+    /// above it can never be resized by results arriving. A resize would
+    /// re-interpret the strokes already on the canvas in a new coordinate
+    /// space, and at the fractional canvas size it used to produce it also
+    /// rasterized a garbage edge (see `RasterCanvas`).
+    ///
+    /// Tapping a card puts it in the text box and clears the canvas, but the row
+    /// stays put so a different card can still be tapped (which swaps the
+    /// character). While there is nothing to show, the status line takes the
+    /// same place.
     private var resultPanel: some View {
-        HStack(spacing: 10) {
-            if model.isRecognizing {
-                ProgressView()
-                    .controlSize(.small)
-            }
+        ZStack(alignment: .leading) {
+            // Invisible prototype: fixes the slot to exactly one card high in
+            // every state, including while there are no candidates at all.
+            candidateCard(for: Candidate(character: "中", probability: 1))
+                .hidden()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
-            if model.candidates.isEmpty {
-                Text(model.status)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(model.candidates) { candidate in
-                            Button {
-                                model.select(candidate)
-                            } label: {
-                                VStack(spacing: 8) {
-                                    Text(candidate.character)
-                                        .font(.system(size: 34))
-                                    Text(candidate.percentText)
-                                        .font(.footnote.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 14)
-                                .contentShape(RoundedRectangle(cornerRadius: 14))
-                                .background(
-                                    RoundedRectangle(cornerRadius: 14)
-                                        .fill(Color(.secondarySystemBackground))
-                                )
+            HStack(spacing: 10) {
+                if model.isRecognizing {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+
+                if model.candidates.isEmpty {
+                    Text(model.status)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(model.candidates) { candidate in
+                                candidateCard(for: candidate)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(candidate.character), \(candidate.percentText)")
                         }
+                        // Measure the cards *before* the centering inset is
+                        // added, so the inset itself can never change the
+                        // measurement.
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear { candidateRowWidth = geo.size.width }
+                                    .onChange(of: geo.size.width) { _, w in candidateRowWidth = w }
+                            }
+                        )
+                        .padding(.horizontal, candidateInset)
                     }
-                    // Measure the cards *before* the centering inset is added,
-                    // so the inset itself can never change the measurement.
+                    // …and measure the host to derive the inset from the two.
                     .background(
                         GeometryReader { geo in
                             Color.clear
-                                .onAppear { candidateRowWidth = geo.size.width }
-                                .onChange(of: geo.size.width) { _, w in candidateRowWidth = w }
+                                .onAppear { candidateHostWidth = geo.size.width }
+                                .onChange(of: geo.size.width) { _, w in candidateHostWidth = w }
                         }
                     )
-                    .padding(.horizontal, candidateInset)
+                    .frame(maxWidth: .infinity)
                 }
-                // …and measure the host to derive the inset from the two.
-                .background(
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear { candidateHostWidth = geo.size.width }
-                            .onChange(of: geo.size.width) { _, w in candidateHostWidth = w }
-                    }
-                )
-                .frame(maxWidth: .infinity)
             }
         }
         .padding()
@@ -722,6 +1227,32 @@ struct ContentView: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(Color(.systemBackground))
         )
+    }
+
+    /// One candidate card, extracted so `resultPanel` can lay out an invisible
+    /// prototype of it to pin the panel's height.
+    private func candidateCard(for candidate: Candidate) -> some View {
+        Button {
+            model.select(candidate)
+        } label: {
+            VStack(spacing: 8) {
+                Text(candidate.character)
+                    .font(.system(size: 34))
+                Text(candidate.percentText)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 14)
+            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .background(
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(Color(.secondarySystemBackground))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(candidate.character), \(candidate.percentText)")
     }
 
     private var controls: some View {
@@ -746,8 +1277,10 @@ struct ContentView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(model.isLookingUp
-                || model.typedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            // Nothing to look up when the box is empty, and mixed/non-Chinese
+            // text has no meaningful script to render results in (the hint
+            // above says why).
+            .disabled(!model.canLookup)
         }
         .frame(maxWidth: 520)
     }

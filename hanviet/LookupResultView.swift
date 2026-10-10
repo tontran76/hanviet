@@ -14,23 +14,25 @@
 //      a single word — there would be nothing to switch between.
 //    * Below: everything as identical "meanings boxes" — a header line
 //      with the looked-up text, then one row per reading: the pinyin, the
-//      Hán-Việt reading and the definition. Traditional spellings are laid
-//      out by `TraditionalForms`: the single form the entries agree on
-//      (学习 → 學習) rides the header's trailing corner and never repeats
-//      itself on a row, while forms that differ per reading (发 → 發 in its
-//      fa1 row, 髮 in its fa4 row) stay on those rows, pushed to the box's
-//      trailing edge. First the selected word's own entries, then (under a
-//      "Characters" header) one box per character of the word. A
-//      one-character word *is* its own character box, so for those the
-//      meanings list and the header are skipped entirely.
+//      Hán-Việt reading and the definition. The other script's spellings are
+//      laid out by `AlternateForms`, relative to the session's target: in
+//      simplified mode the traditional forms are the alternates (学习 →
+//      學習) and in traditional mode the simplified ones are (學習 → 学习).
+//      The single form the entries agree on rides the header's trailing
+//      corner and never repeats itself on a row, while forms that differ per
+//      reading (发 → 發 in its fa1 row, 髮 in its fa4 row) stay on those
+//      rows, pushed to the box's trailing edge. First the selected word's own
+//      entries, then (under a "Characters" header) one box per character of
+//      the word. A one-character word *is* its own character box, so for
+//      those the meanings list and the header are skipped entirely.
 //    * Single Han character boxes replace the header's text with one
 //      tappable square glyph (the character drawn statically, no web view).
 //      Tapping it presents a single large stroke-order popup — a bottom
 //      sheet (`StrokeAnimationPopup`, hanziwriter-swift) that loops the
 //      animation for that character until it is dismissed (drag down or
-//      Close). Exactly one glyph per header: a simplified character can map
-//      to 2–5 traditional forms (790 of 10,995 in CVDICT), so a second
-//      "traditional" box could only ever show one arbitrary variant — the
+//      Close). Exactly one glyph per header: one character can map to 2–5
+//      forms in the other script (790 of 10,995 in CVDICT), so a second
+//      "alternate" box could only ever show one arbitrary variant — the
 //      header's corner or the reading rows carry them instead, by the rule
 //      above. A character box also lists that character's most frequent
 //      dictionary words — the top few visible, the rest revealed by tapping
@@ -94,8 +96,10 @@ struct LookupResultView: View {
         .sheet(item: $animatedCharacter) { character in
             StrokeAnimationPopup(
                 character: character.text,
-                traditional: TraditionalForms(character.entries,
-                                              shownAs: character.text).shared)
+                alternate: AlternateForms(character.entries,
+                                          shownAs: character.text,
+                                          target: session.target).shared,
+                target: session.target)
         }
     }
 
@@ -187,7 +191,9 @@ struct LookupResultView: View {
                         if word.entries.isEmpty {
                             emptyState(word)
                         } else {
-                            HanBox(text: word.text, entries: word.entries)
+                            HanBox(text: word.text,
+                                   entries: word.entries,
+                                   target: session.target)
                         }
 
                         if !word.characters.isEmpty {
@@ -197,7 +203,8 @@ struct LookupResultView: View {
                         }
                     }
 
-                    CharacterBoxList(characters: word.characters) {
+                    CharacterBoxList(characters: word.characters,
+                                     target: session.target) {
                         animatedCharacter = $0
                     }
                 } else {
@@ -232,6 +239,9 @@ struct LookupResultView: View {
 /// itself owns no animation state.
 private struct CharacterBoxList: View {
     let characters: [WordCharacter]
+    /// The script the session is working in — decides which spelling each box
+    /// treats as the headword and which as the alternate.
+    let target: ChineseScript
     /// Called with the tapped character, so `LookupResultView` can present
     /// the one stroke-animation popup for it.
     let onAnimate: (WordCharacter) -> Void
@@ -242,6 +252,7 @@ private struct CharacterBoxList: View {
                 text: character.text,
                 entries: character.entries,
                 phrases: character.phrases,
+                target: target,
                 characterID: character.id,
                 onAnimate: { onAnimate(character) })
         }
@@ -256,10 +267,10 @@ private struct CharacterBoxList: View {
 ///
 /// For a single Han character the header's text is replaced by one tappable
 /// square glyph drawing the input character itself — never a second glyph
-/// for the traditional form: a simplified character can map to several
-/// traditional ones, so `TraditionalForms` decides where they go — the one
-/// form the entries share at the header's trailing corner, forms that differ
-/// per reading on their own rows. The glyph draws the character statically
+/// for the other script: one character can map to several forms in the other
+/// script, so `AlternateForms` decides where they go — the one form the
+/// entries share at the header's trailing corner, forms that differ per
+/// reading on their own rows. The glyph draws the character statically
 /// (no web view); tapping it reports up through `onAnimate`, and the single
 /// shared popup plays the strokes.
 ///
@@ -276,6 +287,10 @@ private struct HanBox: View {
     /// The character's most frequent dictionary words, most frequent first
     /// (see `WordCharacter.phrases`); empty for word-level boxes.
     var phrases: [PhraseWord] = []
+    /// The script the session is working in — decides which spelling the box
+    /// treats as the headword and which as the alternate (see
+    /// `AlternateForms`).
+    let target: ChineseScript
 
     /// How many words the collapsed list shows — enough to be useful at a
     /// glance, short enough to keep the box compact.
@@ -305,10 +320,10 @@ private struct HanBox: View {
     }
 
     var body: some View {
-        // The entries' traditional spellings, resolved once: the header's
-        // trailing corner shows the one form they agree on, and the reading
-        // rows take over when they disagree (see `TraditionalForms`).
-        let forms = TraditionalForms(entries, shownAs: text)
+        // The entries' spellings in the other script, resolved once: the
+        // header's trailing corner shows the one form they agree on, and the
+        // reading rows take over when they disagree (see `AlternateForms`).
+        let forms = AlternateForms(entries, shownAs: text, target: target)
         VStack(alignment: .leading, spacing: 8) {
             header(sharing: forms.shared)
             // Everything below the header toggles the word list. The header
@@ -318,7 +333,8 @@ private struct HanBox: View {
             VStack(alignment: .leading, spacing: 8) {
                 ReadingRows(entries: entries,
                             shownAs: text,
-                            showsTraditional: forms.isPerReading)
+                            showsAlternate: forms.isPerReading,
+                            target: target)
                 if !phrases.isEmpty {
                     phraseList
                 }
@@ -337,15 +353,15 @@ private struct HanBox: View {
 
     /// Header-glyph header for single Han characters (see the type comment)
     /// — the plain text header everywhere else. Either way the line ends at
-    /// the box's trailing corner with the box's one shared traditional
-    /// spelling, when its entries have one.
-    @ViewBuilder private func header(sharing traditional: String?) -> some View {
+    /// the box's trailing corner with the box's one shared spelling in the
+    /// other script, when its entries have one.
+    @ViewBuilder private func header(sharing alternate: String?) -> some View {
         if let character = animatableCharacter, characterID != nil {
-            headerLine(alignment: .center, sharing: traditional) {
+            headerLine(alignment: .center, sharing: alternate) {
                 headerGlyph(character)
             }
         } else {
-            headerLine(sharing: traditional) {
+            headerLine(sharing: alternate) {
                 Text(text)
                     .font(.title.weight(.semibold))
             }
@@ -353,27 +369,32 @@ private struct HanBox: View {
     }
 
     /// One header line: `content` on the left and, when every entry agreed on
-    /// a single traditional spelling, that spelling pushed to the trailing
-    /// corner. It keeps the header's size (dense traditional strokes need
-    /// the room) but stays secondary: the corner is the headword's
+    /// a single spelling in the other script, that spelling pushed to the
+    /// trailing corner. It keeps the header's size (dense traditional strokes
+    /// need the room) but stays secondary: the corner is the headword's
     /// counterpart, not a second headword.
     private func headerLine<Content: View>(
         alignment: VerticalAlignment = .firstTextBaseline,
-        sharing traditional: String?,
+        sharing alternate: String?,
         @ViewBuilder content: () -> Content
     ) -> some View {
         HStack(alignment: alignment, spacing: 8) {
             content()
-            if let traditional {
+            if let alternate {
                 Spacer(minLength: 8)
-                Text(traditional)
+                Text(alternate)
                     .font(.title.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                    .accessibilityLabel("Traditional form \(traditional)")
+                    .accessibilityLabel("\(alternateName) form \(alternate)")
             }
         }
+    }
+
+    /// What the box calls the other script, for accessibility labels.
+    private var alternateName: String {
+        target == .traditional ? "Simplified" : "Traditional"
     }
 
     /// The header's tappable square glyph for a single Han character: the
@@ -433,9 +454,9 @@ private struct HanBox: View {
 
     /// One frequent word: a mini meanings box, laid out by exactly the rules
     /// the box around it follows — the word's own entries decide where its
-    /// traditional spelling goes.
+    /// other-script spelling goes.
     private func phraseRow(_ phrase: PhraseWord) -> some View {
-        let forms = TraditionalForms(phrase.entries, shownAs: phrase.text)
+        let forms = AlternateForms(phrase.entries, shownAs: phrase.text, target: target)
         return VStack(alignment: .leading, spacing: 4) {
             headerLine(sharing: forms.shared) {
                 Text(phrase.text)
@@ -443,7 +464,8 @@ private struct HanBox: View {
             }
             ReadingRows(entries: phrase.entries,
                         shownAs: phrase.text,
-                        showsTraditional: forms.isPerReading)
+                        showsAlternate: forms.isPerReading,
+                        target: target)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -457,19 +479,34 @@ private struct HanBox: View {
 /// The reading rows shared by meanings boxes and frequent-word rows: one row
 /// per pronunciation — the pinyin and the Hán-Việt reading over the
 /// definition — plus, when the box's entries disagree about it (发: 發 in its
-/// fa1 row, 髮 in its fa4 row), that entry's own traditional headword, pushed
-/// to the box's trailing edge. A note stands in when nothing matched.
+/// fa1 row, 髮 in its fa4 row), that entry's own headword in the other
+/// script, pushed to the box's trailing edge. A note stands in when nothing
+/// matched.
 private struct ReadingRows: View {
     let entries: [DictEntry]
     /// The spelling the box's header already shows (the looked-up text): a
-    /// row never repeats it, and it is what `TraditionalForms` measures the
+    /// row never repeats it, and it is what `AlternateForms` measures the
     /// entries against.
     let shownAs: String
-    /// `TraditionalForms.isPerReading` — the entries disagree on their
-    /// traditional spelling, so each row carries its own form at the box's
+    /// `AlternateForms.isPerReading` — the entries disagree on their spelling
+    /// in the other script, so each row carries its own form at the box's
     /// trailing edge. When they agree, the box shows that one form in its
     /// header instead and the rows leave it out.
-    var showsTraditional = false
+    var showsAlternate = false
+    /// The script the session is working in — the row's extra headword is the
+    /// entry's spelling in the *other* script.
+    var target: ChineseScript = .simplified
+
+    /// This entry's spelling in the other script (traditional in simplified
+    /// mode, simplified in traditional mode).
+    private func alternate(for entry: DictEntry) -> String {
+        target == .traditional ? entry.simplified : entry.traditional
+    }
+
+    /// What the row calls the other script, for accessibility labels.
+    private var alternateName: String {
+        target == .traditional ? "Simplified" : "Traditional"
+    }
 
     var body: some View {
         if entries.isEmpty {
@@ -495,20 +532,20 @@ private struct ReadingRows: View {
                                 .font(.body)
                                 .foregroundStyle(.secondary)
                         }
-                        // The entry's own traditional spelling, when the
-                        // forms differ per reading — its only unambiguous
+                        // The entry's own spelling in the other script, when
+                        // the forms differ per reading — its only unambiguous
                         // home (發 vs 髮 for 发), pushed to the box's
                         // trailing edge so the pinyin column stays flush
                         // left down the box. At the header's size, not the
                         // row's body size: dense traditional strokes need
                         // the room to stay comfortable.
-                        if showsTraditional,
-                           !entry.traditional.isEmpty,
-                           entry.traditional != shownAs {
+                        if showsAlternate,
+                           !alternate(for: entry).isEmpty,
+                           alternate(for: entry) != shownAs {
                             Spacer(minLength: 8)
-                            Text(entry.traditional)
+                            Text(alternate(for: entry))
                                 .font(.title.weight(.semibold))
-                                .accessibilityLabel("Traditional form \(entry.traditional)")
+                                .accessibilityLabel("\(alternateName) form \(alternate(for: entry))")
                         }
                     }
                     Text(entry.definition)
@@ -531,9 +568,11 @@ private struct ReadingRows: View {
 private struct StrokeAnimationPopup: View {
     /// The Han character to animate.
     let character: String
-    /// The character's one shared traditional spelling, when its entries
-    /// have one — shown beside the title, as the box header does.
-    var traditional: String?
+    /// The character's one shared spelling in the other script, when its
+    /// entries have one — shown beside the title, as the box header does.
+    var alternate: String?
+    /// The script the session is working in — labels the alternate correctly.
+    var target: ChineseScript = .simplified
 
     @Environment(\.dismiss) private var dismiss
     /// Set when stroke data cannot be loaded; the popup then shows the
@@ -546,11 +585,11 @@ private struct StrokeAnimationPopup: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(character)
                         .font(.largeTitle.weight(.semibold))
-                    if let traditional {
-                        Text(traditional)
+                    if let alternate {
+                        Text(alternate)
                             .font(.largeTitle.weight(.semibold))
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel("Traditional form \(traditional)")
+                            .accessibilityLabel("\(target == .traditional ? "Simplified" : "Traditional") form \(alternate)")
                     }
                     Spacer(minLength: 8)
                     Button("Done") { dismiss() }

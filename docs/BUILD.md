@@ -21,33 +21,40 @@ hanviet/
 │   ├── DrawingCanvas.swift         # Layer 1: canvas + debounce + rasterizer
 │   ├── Segmenter.swift             # input -> dictionary word cards (hybrid:
 │   │                                #   NLTokenizer boundaries + CVDICT repair)
+│   ├── ScriptDetector.swift        # simplified/traditional input classification
 │   ├── DictionaryDatabase.swift    # read-only SQLite over dictionary.db
 │   ├── StrokeDataStore.swift       # read-only SQLite over stroke_data.db
 │   ├── LookupSession.swift         # cards + matches + readings + frequent words
 │   ├── LookupResultView.swift      # Layer 1: dictionary results screen
 │   ├── Dictionary/
 │   │   └── dictionary.db           # CVDICT + Hán-Việt + word freq (17 MB,
-│   │                                #   committed, see 3.6 and 3.8)
+│   │                                #   committed, see 3.7 and 3.9)
 │   ├── StrokeData/
-│   │   └── stroke_data.db          # stroke order (37 MB, committed, see 3.7)
+│   │   └── stroke_data.db          # stroke order (37 MB, committed, see 3.8)
 │   ├── Native/
 │   │   ├── preprocess.c/.h         # VERBATIM copy of src/cpp/ (zero drift)
 │   │   ├── HandwrittenEngine.hpp/.cpp   # Layer 3: NCNN runner
 │   │   └── HandwrittenEngineWrapper.h/.mm  # Layer 2: ObjC++ facade
-│   └── Model/                      # copied into app bundle (Resources phase)
-│       ├── model.ncnn.param  (7.6 KB,  in0 -> out0, 3755 logits)
-│       ├── model.ncnn.bin    (4.1 MB, INT8)
-│       └── charset.json      (3,755 characters)
+│   ├── Model/                      # simplified model (copied to bundle root)
+│   │   ├── model.ncnn.param  (7.6 KB,  in0 -> out0, 3755 logits)
+│   │   ├── model.ncnn.bin    (4.1 MB, INT8)
+│   │   └── charset.json      (3,755 characters)
+│   └── ModelTraditional/           # traditional model (see 3.5)
+│       ├── model-trad.ncnn.param  (7.5 KB,  in0 -> out0, 4803 logits)
+│       ├── model-trad.ncnn.bin    (8.1 MB, INT8)
+│       └── charset-trad.json      (4,803 characters)
 ├── third_party/                    # NOT in the synced group (vendored, gitignored)
 │   ├── ncnn.xcframework            # ncnn-20260526-apple.zip (CPU-only)
 │   └── openmp.xcframework          # required: ncnn references omp_* symbols
 ├── scripts/fetch_ncnn.sh           # downloads/unzips both xcframeworks
-├── scripts/fetch_dictionary.sh     # refreshes dictionary.db (see 3.6)
+├── scripts/fetch_dictionary.sh     # refreshes dictionary.db (see 3.7)
 ├── scripts/gen_sqlite.py           # CVDICT + hanviet.csv + word freq -> db
-├── scripts/fetch_stroke_data.sh    # refreshes stroke_data.db (see 3.7)
+├── scripts/fetch_stroke_data.sh    # refreshes stroke_data.db (see 3.8)
 ├── scripts/gen_stroke_db.py        # hanzi-writer-data -> stroke_data.db
-├── scripts/native_smoke.sh         # host-side end-to-end model test
+├── scripts/fetch_traditional_model.sh  # refreshes the traditional model (3.5)
+├── scripts/native_smoke.sh         # host-side end-to-end test (both models)
 ├── scripts/segmenter_test.sh       # host-side segmentation + pinyin test
+├── scripts/script_detector_test.sh # host-side simplified/traditional detector
 ├── scripts/stroke_data_test.sh     # bundled stroke database test (host)
 └── tests/engine_smoke.cpp
 ```
@@ -127,23 +134,188 @@ undefined `_omp_get_thread_num` etc. (ncnn is built with `NCNN_OPENMP=ON`).
 
 ### 3.5 Model assets (bundle embedding)
 
-`hanviet/Model/*` lives inside the synchronized root group, so Xcode's
+The app ships **one handwriting model per script** — simplified and
+traditional — and picks between them with the Simplified/Traditional switch
+(see 3.5.1). Both live inside the synchronized root group, so Xcode's
 Resources build phase copies them into the app bundle root — no manual phase
-entry. Verify after a build:
+entry. Because the sync group copies `hanviet/**` **flat** and lookups are by
+name (`Bundle.main.path(forResource:ofType:)`), the two asset sets must use
+distinct file names or they would collide:
+
+| Script | Directory | Param / bin / charset (bundle names) | Classes |
+|---|---|---|---|
+| Simplified | `hanviet/Model/` | `model.ncnn.param` / `model.ncnn.bin` / `charset.json` | 3,755 |
+| Traditional | `hanviet/ModelTraditional/` | `model-trad.ncnn.param` / `model-trad.ncnn.bin` / `charset-trad.json` | 4,803 |
+
+Verify after a build:
 
 ```bash
 ls "$BUILT_PRODUCTS_DIR/hanviet.app" | grep -E 'param|bin|json'
-# charset.json  model.ncnn.bin  model.ncnn.param
+# charset-trad.json  charset.json
+# model-trad.ncnn.bin  model-trad.ncnn.param
+# model.ncnn.bin       model.ncnn.param
 ```
 
-At runtime they are resolved with `Bundle.main.path(forResource:ofType:)`
-(see `RecognitionModel.init`).
+Both are built by the same Layer 3 runner: MobileNetV2, 1-channel 64×64 input
+on blob `in0`, logits on blob `out0`, INT8 weights, and the *same*
+`preprocess.c` — the traditional model was trained with
+`traditional-hccr/normalize.py`, a byte-identical port of that C source. So
+`HandwrittenEngine` is agnostic to which one it holds;
+`RecognitionModel.init` builds one `HandwrittenEngineWrapper` per asset set
+and only the selected script's engine runs a given recognition (they share
+the one serial inference queue). Loading both costs ~13 MB of weights and
+neither is touched while the other runs.
 
-### 3.6 Dictionary (CVDICT SQLite)
+Both pairs are **committed** to the repo (like `dictionary.db`): a fresh clone
+builds with no Python and no network. To refresh the traditional model from
+its training repo (`traditional-hccr`):
+
+```bash
+scripts/fetch_traditional_model.sh            # no-op while the files exist
+scripts/fetch_traditional_model.sh --update   # re-copy the INT8 export
+scripts/fetch_traditional_model.sh --update --src ~/git/traditional-hccr
+```
+
+The INT8 export (`model-int8.param` + `model-int8.bin`) is used; the
+non-quantized `model-opt.*` pair is the fallback if the bundled ncnn ever
+rejects the INT8 net. `scripts/native_smoke.sh` runs both shipped models on
+synthetic strokes and asserts the class counts (3,755 / 4,803).
+
+#### 3.5.1 Script switch (auto-detected, then locked)
+
+The Simplified/Traditional picker selects which model recognizes the drawn
+character *and* which script the results screen treats as the headword. The
+mode follows the text box:
+
+| Text box (`ScriptDetector`) | Picker | Mode | Look up |
+|---|---|---|---|
+| `.empty` (empty / whitespace / punctuation only) | **enabled** | user's choice | disabled |
+| `.simplified` | locked → Simplified | set to Simplified | enabled |
+| `.traditional` | locked → Traditional | set to Traditional | enabled |
+| `.ambiguous` (你好, 中, 今天) | locked | unchanged | enabled |
+| `.invalid(.mixed)` | locked | unchanged | disabled + hint |
+| `.invalid(.nonChinese)` | locked | unchanged | disabled + hint |
+
+`RecognitionModel.textFieldDidChange(_:)` runs on every edit the user makes
+**to the text box** — typing, pasting, the keyboard's clear — and which the
+`TextField` binding routes there explicitly. It caps the input, classifies it
+and, when the result is decisively simplified or traditional, sets `script`.
+The lock itself is derived, not stored: `canToggleMode` is
+`!inputScript.locksMode`, i.e. true only on an empty box, which is what
+disables the picker (`.disabled(!model.canToggleMode)`). So as soon as there
+is text its script has been detected and the mode is pinned to it — the two
+scripts can never be mixed; clear the box to change modes.
+`InputScript.isLookupable` (not `.empty`, not `.invalid`) gates the Look up
+button, and `InputScript.problem` supplies the hint shown under the text box
+("Only Chinese characters can be looked up" / "Input mixes simplified and
+traditional characters") in a fixed-height slot so the canvas never resizes.
+
+Script-neutral text (`.ambiguous`) is valid whichever mode is active, so it
+leaves the mode where it was and is simply locked along with the rest
+(identical headwords in both scripts; only the expanded frequent-word lists
+follow the mode). Text that cannot be resolved — a mixture like 学發, or a
+non-Han token like `abc` — locks the switch too and disables Look up until it
+is corrected; a consequence is that CVDICT's latin rows (`3C`, `3P`, `%`)
+can no longer be looked up.
+
+Only typing/pasting drives the switch. A **recognized character never does**:
+tapping a candidate calls `RecognitionModel.select`, which refreshes
+`inputScript` (so the box locks and Look up is re-validated) but never touches
+`script`. That edit is an *output* of the selected model, and four characters
+in the simplified charset (乾 俱 著 藉) are read as traditional by
+`CFStringTransform`, so a tap could otherwise jump a simplified session to
+Traditional — whose model cannot read simplified glyph shapes.
+
+Switching the mode **re-runs recognition on the strokes already on the
+canvas** (`RecognitionModel.scriptDidChange`, wired to ContentView's
+`.onChange(of: model.script)`), so drawing a character in one mode and
+switching to the other shows that model's reading of the same drawing — no
+need to draw it again. Strokes are not text, so this composes with the lock:
+with the box empty the picker is enabled, and a drawn character can be
+re-read at will until it is tapped into the box. Each pass is stamped
+(`recognitionGeneration`) so a slow in-flight run can never land on top of the
+newer one.
+
+`hanviet/ScriptDetector.swift` is the classifier (host-tested; `form(of:in:)`
+is also used by `LookupSession` as a display fallback): per character,
+Foundation's `CFStringTransform` ("Traditional-Simplified" /
+"Simplified-Traditional") tells simplified-only (发), traditional-only (發)
+and common (中) apart; whitespace and punctuation are ignored; any other
+non-Han token — latin, digits, emoji — reads as `.invalid(.nonChinese)`, a
+mixture of the two scripts as `.invalid(.mixed)`, all-common text (你好) as
+`.ambiguous`, and nothing but whitespace/punctuation as `.empty`.
+
+DEBUG builds log which pipeline each stroke uses
+(`[HCCR] recognize script=simplified usingSimplifiedEngine=yes`), and the
+`-HCCRAutoStrokeTest`, `-HCCRAutoSelectTest`, `-HCCRModeSwitchTest`,
+`-HCCRSmallInkTest` and `-HCCRDetectionTest` launch arguments exercise the
+recognition pipeline, candidate selection, the mode-switch re-run, the small-ink
+pen rule (3.6) and the text-box rules headlessly (scrape the console for
+`[HCCR]`, `[HCCR-SELECT]`, `[HCCR-MODESWITCH]`, `[HCCR-SMALLINK]`,
+`[HCCR-DETECT]`). `-HCCRDetectHintTest` just parks a mixed-script input in the
+box so the hint line, the locked picker and the disabled Look up button can be
+screenshotted together.
+
+
+### 3.6 Rasterization: pen width vs. drawn size
+
+`CanvasRenderer` (in `hanviet/DrawingCanvas.swift`) turns the strokes into the
+grayscale image the engine takes. The one non-obvious rule is the pen width:
+the engine's input is the ink's *bounding box* scaled to a 56 px square
+(`preprocess.c`), so what the model sees is the pen width **relative to the
+character**, not in points — and that ratio decides recognition. Measured over
+100 neutral characters with the shipped models:
+
+| pen / ink | 3.5 % | 4.5 % | 5.0 % | 5.5 % | 6.5 % | 8.0 % | 12 % | 16 % |
+|---|---|---|---|---|---|---|---|---|
+| simplified (3755) | 99 | 98 | 97 | 98 | 97 | 95 | 10/24 | 1/24 |
+| traditional (4803) | 98 | 99 | 99 | 100 | 100 | 94 | 11/24 | 3/24 |
+
+(the last two columns are the 24-character sweep, included because they show
+the cliff: past ~9 % the strokes merge and the model reads the blobs —
+中 → 申, 口 → 田, 日 → 目.)
+
+A flat `RecognitionModel.strokeWidth` (14 pt) is 12.6 % of a character written
+at a third of the 370 pt canvas — the broken range — which is why a small
+drawing of 中 came back as 申 in Simplified mode while Traditional (whose model
+happens to hold on longer) still read it. `RasterPen.width(for:cap:)` therefore
+caps the **rasterized** pen at `RasterPen.maxFractionOfInk` (5 %) of the ink's
+longer side; ink at least 76 % of the canvas keeps the full 14 pt pen, so large
+drawings render exactly as before. Only the raster is thinned — the on-screen
+pen stays at 14 pt for comfortable finger drawing (and a live cap would change
+the ink's thickness mid-stroke as the bounding box grows) — but the stroke
+*centerlines*, i.e. the shape being recognized, are identical either way.
+
+The rule lives in `hanviet/StrokeCollector.swift` (not the view) so it stays
+host-testable: `scripts/stroke_collector_test.sh` pins the crossover, the
+degenerate cases (a dot, no ink) and the longer-side measurement.
+
+`RasterCanvas.pixelSize(for:)` handles the other half of the rasterization: the
+canvas is **rounded up to whole pixels** before rendering. The layout hands the
+canvas fractional sizes (339.33 pt once the results row is on screen, while a
+fresh canvas is a whole 370), and `UIGraphicsImageRenderer` allocates
+`ceil(size)` pixels — so filling a 339.33 pt rect left the last column and row
+unpainted, i.e. dark. `preprocess.c` crops to the ink bounding box, so those
+stray pixels *became* the ink and the real strokes were squeezed into a fraction
+of the 64×64 input (a small 中 came back as 斑, in both modes). Rounding up makes
+the white fill cover the whole bitmap. This is pinned by the same host test.
+
+That fractional size came from the canvas being resized by the results row, so
+the canvas is now **constant**: `ContentView.resultPanel` is pinned to exactly
+one candidate card high by laying out an invisible prototype card (see
+`candidateCard(for:)`), which is the only state-dependent part of the layout. The
+VStack spacing is 10 pt to pay for the taller panel, so the canvas stays at its
+full 370×370 in the empty state *and* while the candidate row is on screen —
+`-HCCRAutoSelectTest` asserts exactly that
+(`[HCCR-SELECT] canvas 370.0x370.0 -> 370.0x370.0 -> PASS (constant)`). Without
+the pin the canvas used to shrink to 339.33 pt (itself fractional) as soon as
+results appeared.
+
+### 3.7 Dictionary (CVDICT SQLite)
 
 The lookup flow queries a single SQLite file: `entries` holds the 122,596
 CVDICT rows plus each row's Hán-Việt readings and, on single-character rows,
-that character's most frequent words (see 3.8). One table, one database — a
+that character's most frequent words (see 3.9). One table, one database — a
 lookup never opens a second file or derives a reading at runtime.
 
 | Object | Value |
@@ -205,7 +377,7 @@ scripts/fetch_dictionary.sh --update --dir ~/git/CVDICT   # local CVDICT.u8
 * Input is capped at 8 characters (`RecognitionModel.maxInputCharacters`),
   which bounds both the segmenter window and the results screen's card row.
 
-### 3.7 Stroke animation (hanziwriter-swift, SwiftPM)
+### 3.8 Stroke animation (hanziwriter-swift, SwiftPM)
 
 The lookup screen's stroke-order popup embeds
 [`hanziwriter-swift`](https://github.com/pepebecker/hanziwriter-swift) 0.1.0 —
@@ -228,19 +400,19 @@ Runtime behaviour lives in `StrokeAnimationPopup` (the sheet) and
 * Only single-Han-character boxes get a stroke-order glyph — a square in
   the header row, replacing the header text, that draws the character
   statically (no web view). Exactly one glyph per header, for the input
-  character: a simplified character can map to 2–5 traditional forms
-  (790 of 10,995 single-character keys in CVDICT), so a second
-  "traditional" glyph could only ever show one arbitrary variant. Words and
-  latin text keep the text header (the looked-up text; readings render
-  underneath as full-width rows).
-* Where a box shows its traditional spellings is decided by
-  `TraditionalForms` (`hanviet/LookupSession.swift`, host-tested): the one
-  form the entries agree on (学习 → 學習, 学 → 學) is shown once, at the
-  header's trailing corner, and no reading row repeats it; forms that
-  differ per reading (发 → 發 in its fa1 row, 髮 in its fa4 row) stay on
-  those rows, pushed to the box's trailing edge; a spelling the header
-  already shows (中 → 中, or an input typed traditionally) is shown
-  nowhere.
+  character: one character can map to 2–5 forms in the other script
+  (790 of 10,995 single-character keys in CVDICT), so a second glyph could
+  only ever show one arbitrary variant. Words and latin text keep the text
+  header (the looked-up text; readings render underneath as full-width rows).
+* Where a box shows its spelling in the *other* script is decided by
+  `AlternateForms` (`hanviet/LookupSession.swift`, host-tested), relative to
+  the session's target: in simplified mode the traditional forms are the
+  alternates (学习 → 學習, 学 → 學), in traditional mode the simplified ones
+  are (學習 → 学习). The one form the entries agree on is shown once, at the
+  header's trailing corner, and no reading row repeats it; forms that differ
+  per reading (发 → 發 in its fa1 row, 髮 in its fa4 row) stay on those rows,
+  pushed to the box's trailing edge; a spelling the header already shows
+  (中 → 中) is shown nowhere.
 * Tapping a glyph presents **one shared popup** (`LookupResultView` owns
   the single `animatedCharacter` selection): a bottom sheet with a `.medium`
   detent that mounts one web view — a large square replaying the strokes on
@@ -277,10 +449,11 @@ scripts/fetch_stroke_data.sh --update   # re-download + regenerate
 * DEBUG-only `-HCCRStrokeTest` opens the first character's stroke-order
   popup as soon as a lookup resolves, for scripted screenshot runs (pair
   with `-HCCRALookupTest`, which cycles 学习 → 学 → 发 at 8 s each — the
-  three results layouts), and `-HCCRStrokeOffline` forbids the CDN step so
-  those runs prove the bundle alone drives the animation.
+  three results layouts — or `-HCCRTraditionalLookupTest`, which cycles
+  學習 → 學 → 發 in Traditional mode), and `-HCCRStrokeOffline` forbids the
+  CDN step so those runs prove the bundle alone drives the animation.
 
-### 3.8 Hán-Việt readings + frequent words (columns in `entries`)
+### 3.9 Hán-Việt readings + frequent words (columns in `entries`)
 
 Two per-row extras are precomputed by `scripts/gen_sqlite.py`, so the app
 resolves both with the same query that fetches the headword:
@@ -355,14 +528,25 @@ CMake step is required to build or run hanviet.
 ## 5. Validation
 
 ```bash
-scripts/native_smoke.sh           # Layer 3 + real model end-to-end (host)
-scripts/stroke_collector_test.sh  # stroke separation unit test (host)
+scripts/native_smoke.sh           # Layer 3 + both real models end-to-end (host)
+scripts/stroke_collector_test.sh  # stroke separation + raster pen rule (host)
 scripts/segmenter_test.sh         # segmentation + pinyin + CVDICT queries (host)
+scripts/script_detector_test.sh   # simplified/traditional input detector (host)
 scripts/stroke_data_test.sh       # bundled stroke database contents (host)
 ```
 
+`scripts/script_detector_test.sh` compiles the production `Segmenter.swift`
+and `ScriptDetector.swift` unchanged and pins the classifier the app runs on
+every text-box edit: 学习 → simplified, 學習 → traditional, 学發 → mixed,
+`abc学习`/`123`/emoji → non-Chinese, 你好/中 → ambiguous (valid in both),
+punctuation/whitespace ignored, and the four simplified-charset characters
+that read as traditional (乾 俱 著 藉). It also pins the two rules
+`RecognitionModel` derives from it — `locksMode` (only `.empty` leaves the
+Simplified/Traditional switch unlocked) and `isLookupable` (only `.empty` and
+`.invalid` disable Look up).
+
 `scripts/segmenter_test.sh` compiles the production `Segmenter.swift`,
-`DictionaryDatabase.swift` and `LookupSession.swift`
+`ScriptDetector.swift`, `DictionaryDatabase.swift` and `LookupSession.swift`
 unchanged; with `hanviet/Dictionary/dictionary.db` present it also exercises
 real CVDICT lookups (exact match on both Han columns, prefix scans, and the
 full `LookupSession.build` pipeline), the preconverted display-form pinyin,
@@ -370,22 +554,34 @@ the precomputed Hán-Việt readings
 (tone-differentiated readings, the all-or-nothing word join, the
 syllable-count refusal), the frequent-word lists (`phrases(for:)` order
 and limit, every listed word resolving, the same list riding on
-`WordCharacter.phrases`) and the traditional-form layout rule
-(`TraditionalForms`: one agreeing form → the header's corner, 发's 發/髮 →
-per reading row, a form the header already shows → nowhere — against
-synthetic entries and against real ones). Segmentation is the hybrid design:
-NLTokenizer (zh-Hans) proposes boundaries, forward maximum matching against
-the CVDICT key set repairs them, so every card maps to a real entry.
+`WordCharacter.phrases`) and the other-script layout rule
+(`AlternateForms`: in simplified mode 发's 發/髮 → per reading row and 学习's
+學習 → the header's corner; in traditional mode 學習 → 学习 at the corner,
+with a form the header already shows shown nowhere — against synthetic
+entries and against real ones). Segmentation is the hybrid design:
+NLTokenizer (zh-Hans/zh-Hant per the target script) proposes boundaries,
+forward maximum matching against the CVDICT key set repairs them, so every
+card maps to a real entry.
 
 Stroke separation regression test (two strokes used to merge into one): the
 unit test compiles the production `hanviet/StrokeCollector.swift` unchanged and
 asserts that a second stroke starting right after `endStroke()` never extends
-the first one. In-simulator end-to-end check:
+the first one — it also pins `RasterPen` and `RasterCanvas` (the pen-width cap
+and the whole-pixel bitmap from 3.6): the crossover, the degenerate cases (a
+dot, no ink), the longer-side measurement, and the rounding/capping of the
+raster size. In-simulator end-to-end checks:
 
 ```bash
 xcrun simctl launch booted com.tontran76.hanviet -HCCRAutoStrokeTest
 # console: [HCCR-AUTO] strokes=2 ... -> PASS (separated)
 #          [HCCR] result top=十 count=5 latency=...
+
+xcrun simctl launch booted com.tontran76.hanviet -HCCRAutoSelectTest
+# console: [HCCR-SELECT] canvas 370.0x370.0 -> 370.0x370.0 -> PASS (constant)
+
+xcrun simctl launch booted com.tontran76.hanviet -HCCRSmallInkTest
+# console: [HCCR-SMALLINK] simplified top=中 ... -> PASS
+#          [HCCR-SMALLINK] traditional top=中 -> PASS
 ```
 
 Measured on the host (Apple silicon, macOS slice): **0.45 ms average** per

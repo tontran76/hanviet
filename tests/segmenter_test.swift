@@ -5,7 +5,7 @@
 //  Compiles the production hanviet/Segmenter.swift,
 //  hanviet/DictionaryDatabase.swift and hanviet/LookupSession.swift
 //  unchanged and verifies segmentation, the rule that
-//  places a box's traditional spellings (TraditionalForms) and — when
+//  places a box's other-script spellings (AlternateForms) and — when
 //  dictionary.db is present — real CVDICT queries: the precomputed
 //  display-form pinyin, the Hán-Việt readings and the frequent-word lists
 //  that same table carries.
@@ -121,7 +121,9 @@ struct SegmenterTest {
             expect(database.entries(matching: "龘龘龘").isEmpty, "bogus word -> no rows")
             expect(!database.entries(withPrefix: "中华").isEmpty, "prefix scan 中华")
 
-            let session = LookupSession.build(sourceText: "学习中国", database: database)
+            let session = LookupSession.build(sourceText: "学习中国",
+                                              target: .simplified,
+                                              database: database)
             expect(session.words.map(\.text) == ["学习", "中国"],
                    "full pipeline cards (got \(session.words.map(\.text)))")
             expect(session.words.allSatisfy { !$0.entries.isEmpty },
@@ -180,6 +182,7 @@ struct SegmenterTest {
                    "syllable-count mismatch -> no readings")
 
             let session = LookupSession.build(sourceText: "学习中国",
+                                              target: .simplified,
                                               database: database)
             let china = session.words.last?.entries.first
             expect(china?.hanviet == ["trung", "quốc"],
@@ -215,65 +218,98 @@ struct SegmenterTest {
         }
 
         // ---------------------------------------------------------------
-        print("10) Traditional forms: header corner vs per-reading rows")
+        print("10) Other-script forms: header corner vs per-reading rows")
         // ---------------------------------------------------------------
-        // `TraditionalForms` (LookupSession.swift) decides where a box puts
-        // its traditional spellings: the one form the entries agree on rides
-        // the header's trailing corner, forms that differ per reading ride
-        // their own rows, and a spelling the header already shows is never
-        // repeated.
+        // `AlternateForms` (LookupSession.swift) decides where a box puts its
+        // spellings in the *other* script, relative to the session target:
+        // the one form the entries agree on rides the header's trailing
+        // corner, forms that differ per reading ride their own rows, and a
+        // spelling the header already shows is never repeated.
         func entry(_ traditional: String, _ simplified: String) -> DictEntry {
             DictEntry(id: 0, traditional: traditional, simplified: simplified,
                       pinyin: "", definition: "", hanviet: [])
         }
 
-        let agreeing = TraditionalForms(
-            [entry("學", "学"), entry("學", "学")], shownAs: "学")
+        let agreeing = AlternateForms(
+            [entry("學", "学"), entry("學", "学")], shownAs: "学",
+            target: .simplified)
         expect(agreeing.shared == "學" && !agreeing.isPerReading,
                "entries agreeing on one form -> the header carries it (got \(agreeing.shared ?? "-"))")
 
-        let disagreeing = TraditionalForms(
-            [entry("發", "发"), entry("髮", "发")], shownAs: "发")
+        let disagreeing = AlternateForms(
+            [entry("發", "发"), entry("髮", "发")], shownAs: "发",
+            target: .simplified)
         expect(disagreeing.shared == nil && disagreeing.isPerReading,
                "entries disagreeing -> every row carries its own (got \(disagreeing.values))")
 
-        let identical = TraditionalForms([entry("中", "中")], shownAs: "中")
+        let identical = AlternateForms([entry("中", "中")], shownAs: "中",
+                                       target: .simplified)
         expect(identical.values.isEmpty && identical.shared == nil
                && !identical.isPerReading,
                "a form equal to the header's own text -> nothing shown")
 
-        let typedTraditionally = TraditionalForms(
-            [entry("學習", "学习")], shownAs: "學習")
+        let typedTraditionally = AlternateForms(
+            [entry("學習", "学习")], shownAs: "學習", target: .simplified)
         expect(typedTraditionally.values.isEmpty,
                "input already typed traditionally -> no duplicate (got \(typedTraditionally.values))")
 
-        let noEntries = TraditionalForms([], shownAs: "发")
+        let noEntries = AlternateForms([], shownAs: "发", target: .simplified)
         expect(noEntries.values.isEmpty && noEntries.shared == nil,
                "no entries -> nothing shown")
+
+        // Traditional target: the *simplified* spelling is the alternate, so
+        // two traditional headwords that share one simplified form collapse
+        // to the single form the header can carry.
+        let tradTarget = AlternateForms([entry("學", "学")], shownAs: "學",
+                                        target: .traditional)
+        expect(tradTarget.shared == "学",
+               "traditional target -> 學 offers 学 (got \(tradTarget.shared ?? "-"))")
+
+        let tradTargetShared = AlternateForms(
+            [entry("發", "发"), entry("髮", "发")], shownAs: "發",
+            target: .traditional)
+        expect(tradTargetShared.shared == "发" && !tradTargetShared.isPerReading,
+               "traditional target -> 發/髮 share one simplified form 发 (got \(tradTargetShared.values))")
+
+        // Distinct simplified forms stay per-reading, exactly as the
+        // traditional forms do in simplified mode.
+        let tradTargetPerReading = AlternateForms(
+            [entry("著", "着"), entry("鬍", "胡")], shownAs: "著",
+            target: .traditional)
+        expect(tradTargetPerReading.shared == nil
+               && tradTargetPerReading.isPerReading,
+               "traditional target -> distinct simplified forms stay per-reading (got \(tradTargetPerReading.values))")
 
         if let path = dbPath, FileManager.default.fileExists(atPath: path) {
             let database = DictionaryDatabase(path: path)
 
-            let word = TraditionalForms(database.entries(matching: "学习"),
-                                        shownAs: "学习")
+            let word = AlternateForms(database.entries(matching: "学习"),
+                                      shownAs: "学习", target: .simplified)
             expect(word.shared == "學習" && !word.isPerReading,
                    "学习 -> 學習 at the header's corner (got \(word.shared ?? "-"))")
 
-            let fa = TraditionalForms(database.entries(matching: "发"),
-                                      shownAs: "发")
+            let fa = AlternateForms(database.entries(matching: "发"),
+                                    shownAs: "发", target: .simplified)
             expect(fa.shared == nil && fa.isPerReading
                    && Set(fa.values) == Set(["發", "髮"]),
                    "发 -> 發/髮 on their own rows (got \(fa.values))")
 
-            let zhong = TraditionalForms(database.entries(matching: "中"),
-                                         shownAs: "中")
+            let zhong = AlternateForms(database.entries(matching: "中"),
+                                       shownAs: "中", target: .simplified)
             expect(zhong.values.isEmpty,
                    "中 -> its entries are spelled simplified already (got \(zhong.values))")
 
-            let traditionalInput = TraditionalForms(
-                database.entries(matching: "龜"), shownAs: "龜")
+            let traditionalInput = AlternateForms(
+                database.entries(matching: "龜"), shownAs: "龜",
+                target: .simplified)
             expect(traditionalInput.values.isEmpty,
                    "龜 input resolves through 龟 with no duplicate (got \(traditionalInput.values))")
+
+            let traditionalTarget = AlternateForms(
+                database.entries(matching: "學習"), shownAs: "學習",
+                target: .traditional)
+            expect(traditionalTarget.shared == "学习",
+                   "學習 -> 学习 at the header's corner (got \(traditionalTarget.shared ?? "-"))")
         } else {
             print("  skip- dictionary.db not supplied — real-data rule checks skipped")
         }

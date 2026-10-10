@@ -9,8 +9,9 @@
 //       CJK ideographs / other characters / punctuation-and-symbols.
 //       Punctuation runs never become cards; a non-han run (latin, digits)
 //       stays one card.
-//    2. Each CJK run is tokenized with NaturalLanguage's NLTokenizer
-//       (zh-Hans), which supplies linguistically plausible word boundaries.
+//    2. Each CJK run is tokenized with NaturalLanguage's NLTokenizer, whose
+//       language follows the session's script (`zh-Hans` for simplified,
+//       `zh-Hant` for traditional), supplying plausible word boundaries.
 //    3. Every token is *repaired* against the CVDICT key set: an exact hit
 //       becomes one card; otherwise forward maximum matching inside the
 //       token splits it into the longest dictionary words available, with
@@ -44,6 +45,11 @@ nonisolated struct Segmenter: Sendable {
     /// `RecognitionModel.maxInputCharacters` (8), so 8 is also the deepest
     /// window the matcher can ever need.
     static let maxWordLength = 8
+
+    /// Script the input is written in — selects the `NLTokenizer` language
+    /// (`zh-Hans` vs `zh-Hant`). Defaults to simplified so the existing
+    /// fixtures keep working.
+    var script: ChineseScript = .simplified
 
     /// Set to false to fall back to pure forward maximum matching (A/B for
     /// the tokenizer's contribution).
@@ -176,7 +182,7 @@ nonisolated struct Segmenter: Sendable {
     private func tokenRanges(in run: String) -> [Range<String.Index>] {
         guard useTokenizer else { return [] }
         let tokenizer = NLTokenizer(unit: .word)
-        tokenizer.setLanguage(.simplifiedChinese)
+        tokenizer.setLanguage(script.tokenizerLanguage)
         var ranges: [Range<String.Index>] = []
         tokenizer.enumerateTokens(in: run.startIndex..<run.endIndex) { range, _ in
             ranges.append(range)

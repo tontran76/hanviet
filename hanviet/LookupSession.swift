@@ -7,16 +7,19 @@
 //  per-character reading list (the input character as header over one
 //  pinyin + Hán-Việt + definition row per pronunciation), each character's
 //  most frequent dictionary words, already resolved, and the rule that
-//  places a box's traditional spellings (`TraditionalForms`).
+//  places a box's other-script spellings (`AlternateForms`).
 //
 
 import Foundation
 
-/// Where a box's traditional spellings go — the rule the results screen lays
-/// its headers and its reading rows out by. It lives here rather than in the
+/// Where a box's *other-script* spellings go — the rule the results screen
+/// lays its headers and its reading rows out by. "Other script" is relative to
+/// the session's `target`: in simplified mode the traditional spellings are
+/// the alternates (learning 学习 shows 學習), in traditional mode the
+/// simplified ones are (學習 shows 学习). It lives here rather than in the
 /// view because it is a statement about the `entries`, not about SwiftUI.
 ///
-/// One simplified headword can map to several traditional forms (发 reads 發
+/// One character can map to several forms in the other script (发 reads 發
 /// in its fa1 row and 髮 in its fa4 row; 790 of CVDICT's 10,995 single
 /// characters do), while a box has exactly one header line. So the entry
 /// list decides:
@@ -27,9 +30,9 @@ import Foundation
 ///     carries its own form, pushed to the box's trailing edge, because no
 ///     single form could stand for all of them;
 ///   * **nothing beyond the header's own text** (中 → 中, or an input already
-///     typed traditionally, 龜 → 龜): neither, so no spelling is shown twice.
-nonisolated struct TraditionalForms: Hashable, Sendable {
-    /// The distinct traditional spellings on offer, in database order.
+///     typed in the target script): neither, so no spelling is shown twice.
+nonisolated struct AlternateForms: Hashable, Sendable {
+    /// The distinct other-script spellings on offer, in database order.
     let values: [String]
 
     /// - Parameters:
@@ -37,13 +40,17 @@ nonisolated struct TraditionalForms: Hashable, Sendable {
     ///   - shownAs: the spelling the box's header already shows (the
     ///     looked-up text). A form equal to it is not a second spelling, so
     ///     it is dropped.
-    init(_ entries: [DictEntry], shownAs: String) {
+    ///   - target: the script the session is working in — the *other* script's
+    ///     spelling is the alternate this box offers.
+    init(_ entries: [DictEntry], shownAs: String, target: ChineseScript) {
         var seen: Set<String> = []
         var values: [String] = []
-        for entry in entries
-        where !entry.traditional.isEmpty && entry.traditional != shownAs {
-            if seen.insert(entry.traditional).inserted {
-                values.append(entry.traditional)
+        for entry in entries {
+            let form = target == .traditional ? entry.simplified
+                                              : entry.traditional
+            guard !form.isEmpty, form != shownAs else { continue }
+            if seen.insert(form).inserted {
+                values.append(form)
             }
         }
         self.values = values
@@ -65,7 +72,8 @@ nonisolated struct TraditionalForms: Hashable, Sendable {
 /// everything else, so expanding the list is pure UI and never blocks.
 nonisolated struct PhraseWord: Identifiable, Hashable, Sendable {
     let id = UUID()
-    /// The word as CVDICT spells it (simplified).
+    /// The word spelled in the session's target script (simplified in
+    /// simplified mode, traditional in traditional mode).
     let text: String
     /// Exact matches (`DictionaryDatabase.entries(matching:)`), DB order.
     let entries: [DictEntry]
@@ -75,10 +83,10 @@ nonisolated struct PhraseWord: Identifiable, Hashable, Sendable {
 nonisolated struct WordCharacter: Identifiable, Hashable, Sendable {
     let id = UUID()
     /// The character exactly as it appeared in the input — the header's
-    /// animation box draws this spelling. The traditional form is not a
-    /// per-character property (one simplified character can map to several
-    /// traditional ones), so it lives on each reading row instead, where
-    /// every entry carries its own `traditional`.
+    /// animation box draws this spelling. The other script's form is not a
+    /// per-character property (one character can map to several forms in the
+    /// other script), so it lives on each reading row instead, where every
+    /// entry carries its own counterpart spelling.
     let text: String
     /// One row per pronunciation, in DB order; empty = no entry at all.
     let entries: [DictEntry]
@@ -106,30 +114,39 @@ nonisolated struct LookupWord: Identifiable, Hashable, Sendable {
 nonisolated struct LookupSession: Identifiable, Hashable, Sendable {
     let id = UUID()
     let sourceText: String
+    /// The script the session is working in — decides which spelling is the
+    /// headword and which is the alternate (see `AlternateForms`).
+    let target: ChineseScript
     let words: [LookupWord]
 
     /// Segments `sourceText` and resolves every card. BLOCKS on SQLite and
     /// NLTokenizer — run it off the main actor (RecognitionModel's serial
     /// background queue).
-    static func build(sourceText: String, database: DictionaryDatabase) -> LookupSession {
+    static func build(sourceText: String,
+                      target: ChineseScript,
+                      database: DictionaryDatabase) -> LookupSession {
         let keys = database.words(maxLength: Segmenter.maxWordLength)
-        let segments = Segmenter(words: keys).segment(sourceText)
+        let segments = Segmenter(words: keys, script: target).segment(sourceText)
         let words = segments.map { segment in
             LookupWord(
                 text: segment.text,
                 isKnown: segment.isKnown,
                 entries: database.entries(matching: segment.text),
-                characters: characters(of: segment.text, database: database))
+                characters: characters(of: segment.text,
+                                       target: target,
+                                       database: database))
         }
-        return LookupSession(sourceText: sourceText, words: words)
+        return LookupSession(sourceText: sourceText, target: target, words: words)
     }
 
     /// One box per han character of the segment, each resolved against both
     /// Han columns (latin runs stay one card without boxes — punctuation is
     /// already gone by the time we get here). Each character also gets its
     /// frequent-word list, resolved here so the box can expand without
-    /// touching the database.
+    /// touching the database. Logographic phrases are keyed by simplified
+    /// internally; the displayed spelling follows `target`.
     private static func characters(of text: String,
+                                   target: ChineseScript,
                                    database: DictionaryDatabase) -> [WordCharacter] {
         text.compactMap { character -> WordCharacter? in
             guard Segmenter.isHan(character) else { return nil }
@@ -138,8 +155,13 @@ nonisolated struct LookupSession: Identifiable, Hashable, Sendable {
             // input character resolves through its entry's `simplified`);
             // fall back to the input character when nothing matched at all.
             let key = entries.first?.simplified ?? String(character)
-            let phrases = database.phrases(for: key).map { word in
-                PhraseWord(text: word, entries: database.entries(matching: word))
+            let phrases = database.phrases(for: key).map { word -> PhraseWord in
+                let wordEntries = database.entries(matching: word)
+                return PhraseWord(text: target == .traditional
+                                        ? (wordEntries.first?.traditional
+                                            ?? ScriptDetector.form(of: word, in: .traditional))
+                                        : word,
+                                  entries: wordEntries)
             }
             return WordCharacter(text: String(character),
                                  entries: entries,
