@@ -207,7 +207,7 @@ scripts/fetch_dictionary.sh --update --dir ~/git/CVDICT   # local CVDICT.u8
 
 ### 3.7 Stroke animation (hanziwriter-swift, SwiftPM)
 
-The lookup screen's per-character stroke-order animation embeds
+The lookup screen's stroke-order popup embeds
 [`hanziwriter-swift`](https://github.com/pepebecker/hanziwriter-swift) 0.1.0 —
 a WKWebView wrapper around `hanzi-writer.js` and the project's only SwiftPM
 dependency:
@@ -222,13 +222,15 @@ dependency:
 pins 0.1.0; the first build resolves the package from the network
 (`xcodebuild -resolvePackageDependencies -project hanviet.xcodeproj -scheme hanviet`).
 
-Runtime behaviour lives in `StrokeAnimationBox` (`hanviet/LookupResultView.swift`):
+Runtime behaviour lives in `StrokeAnimationPopup` (the sheet) and
+`StrokeAnimationBox` (the canvas) in `hanviet/LookupResultView.swift`:
 
-* Only single-Han-character boxes get animation boxes — in the header row,
-  replacing the header text. Exactly one box per header, drawing the
-  input character: a simplified character can map to 2–5 traditional
-  forms (790 of 10,995 single-character keys in CVDICT), so a second
-  "traditional" box could only ever show one arbitrary variant. Words and
+* Only single-Han-character boxes get a stroke-order glyph — a square in
+  the header row, replacing the header text, that draws the character
+  statically (no web view). Exactly one glyph per header, for the input
+  character: a simplified character can map to 2–5 traditional forms
+  (790 of 10,995 single-character keys in CVDICT), so a second
+  "traditional" glyph could only ever show one arbitrary variant. Words and
   latin text keep the text header (the looked-up text; readings render
   underneath as full-width rows).
 * Where a box shows its traditional spellings is decided by
@@ -238,13 +240,16 @@ Runtime behaviour lives in `StrokeAnimationBox` (`hanviet/LookupResultView.swift
   differ per reading (发 → 發 in its fa1 row, 髮 in its fa4 row) stay on
   those rows, pushed to the box's trailing edge; a spelling the header
   already shows (中 → 中, or an input typed traditionally) is shown
-  nowhere. Focus drives the boxes exclusively, one at a time
-  (`CharacterBoxList` owns it): tap a box to focus it and replay its
-  strokes on a loop in bright orange (with an orange ring), tap again —
-  or let another box / a word card take focus — to stop; stopping
-  unmounts the web view. The web view renders with hit testing disabled,
-  so the tap reaches the box's gesture even mid-animation (WKWebView
-  would otherwise swallow it).
+  nowhere.
+* Tapping a glyph presents **one shared popup** (`LookupResultView` owns
+  the single `animatedCharacter` selection): a bottom sheet with a `.medium`
+  detent that mounts one web view — a large square replaying the strokes on
+  a loop in bright orange over a gray outline, with an orange ring — and
+  dismisses by drag-down or Done, which unmounts the web view. This
+  replaces the old per-box focus, so the app mounts one web view per
+  animation instead of one per character box; switching word cards dismisses
+  the sheet (`revalidateAnimation`). The web view renders with hit testing
+  disabled so it never swallows the sheet's controls.
 * Before the web view is released the library's script message handlers are
   removed: HanziWriter and its WKWebView retain each other, so without that
   every play would leak a web view.
@@ -269,11 +274,11 @@ scripts/fetch_stroke_data.sh --update   # re-download + regenerate
   npm tarball is cached in the gitignored `third_party/hanzi-writer-data/`.
 * Resolution order in `StrokeAnimationBox.charDataLoader`: bundled db →
   CDN (only characters the bundle lacks) → idle system-font glyph.
-* DEBUG-only `-HCCRStrokeTest` focuses the first character's animation box
-  for scripted screenshot runs (pair with `-HCCRALookupTest`, which cycles
-  学习 → 学 → 发 at 8 s each — the three results layouts), and
-  `-HCCRStrokeOffline` forbids the CDN step so those runs prove the bundle
-  alone drives the animation.
+* DEBUG-only `-HCCRStrokeTest` opens the first character's stroke-order
+  popup as soon as a lookup resolves, for scripted screenshot runs (pair
+  with `-HCCRALookupTest`, which cycles 学习 → 学 → 发 at 8 s each — the
+  three results layouts), and `-HCCRStrokeOffline` forbids the CDN step so
+  those runs prove the bundle alone drives the animation.
 
 ### 3.8 Hán-Việt readings + frequent words (columns in `entries`)
 

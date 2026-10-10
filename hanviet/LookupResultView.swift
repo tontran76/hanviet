@@ -24,20 +24,18 @@
 //      one-character word *is* its own character box, so for those the
 //      meanings list and the header are skipped entirely.
 //    * Single Han character boxes replace the header's text with one
-//      stroke-order animation box (hanziwriter-swift) drawing the input
-//      character itself. Exactly one box: a simplified character can map
+//      tappable square glyph (the character drawn statically, no web view).
+//      Tapping it presents a single large stroke-order popup — a bottom
+//      sheet (`StrokeAnimationPopup`, hanziwriter-swift) that loops the
+//      animation for that character until it is dismissed (drag down or
+//      Close). Exactly one glyph per header: a simplified character can map
 //      to 2–5 traditional forms (790 of 10,995 in CVDICT), so a second
 //      "traditional" box could only ever show one arbitrary variant — the
 //      header's corner or the reading rows carry them instead, by the rule
 //      above. A character box also lists that character's most frequent
 //      dictionary words — the top few visible, the rest revealed by tapping
-//      the box (the animation square keeps its own tap) — so compounds can
-//      be explored without typing them. Focus drives the boxes,
-//      exclusively and one at a time:
-//      tapping a box focuses it and starts its looping animation (orange
-//      strokes over a gray outline, with an orange ring), tapping it
-//      again — or anything else taking focus, like another box or a word
-//      card — stops it. Stroke geometry comes from the bundled
+//      the box (the glyph keeps its own tap) — so compounds can be explored
+//      without typing them. Stroke geometry comes from the bundled
 //      stroke_data.db, so animation needs no network.
 //
 //  The input is capped at 8 characters (RecognitionModel.maxInputCharacters),
@@ -54,6 +52,11 @@ struct LookupResultView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedID: LookupWord.ID?
+
+    /// The character whose stroke-animation sheet is presented; nil = none.
+    /// One at a time: the whole screen shares this single large popup
+    /// instead of mounting a web view in every character box.
+    @State private var animatedCharacter: WordCharacter?
 
     var body: some View {
         NavigationStack {
@@ -79,8 +82,21 @@ struct LookupResultView: View {
                 }
             }
         }
-        .onAppear { revalidateSelection() }
-        .onChange(of: session.id) { _, _ in revalidateSelection() }
+        .onAppear {
+            revalidateSelection()
+            revalidateAnimation()
+        }
+        .onChange(of: session.id) { _, _ in
+            revalidateSelection()
+            revalidateAnimation()
+        }
+        .onChange(of: selectedID) { _, _ in revalidateAnimation() }
+        .sheet(item: $animatedCharacter) { character in
+            StrokeAnimationPopup(
+                character: character.text,
+                traditional: TraditionalForms(character.entries,
+                                              shownAs: character.text).shared)
+        }
     }
 
     /// Auto-selects the first card when nothing is selected, or when the
@@ -89,6 +105,19 @@ struct LookupResultView: View {
     private func revalidateSelection() {
         if selectedID == nil || !session.words.contains(where: { $0.id == selectedID }) {
             selectedID = session.words.first?.id
+        }
+    }
+
+    /// Clears the stroke-animation sheet whenever the selection changes (the
+    /// word cards swap the character list out). Under `-HCCRStrokeTest` it
+    /// *presents* the first character instead, so each scripted lookup phase
+    /// opens the popup for screenshots.
+    private func revalidateAnimation() {
+        if StrokeAnimationBox.autoplayInTests,
+           let first = selectedWord?.characters.first {
+            animatedCharacter = first
+        } else {
+            animatedCharacter = nil
         }
     }
 
@@ -168,7 +197,9 @@ struct LookupResultView: View {
                         }
                     }
 
-                    CharacterBoxList(characters: word.characters)
+                    CharacterBoxList(characters: word.characters) {
+                        animatedCharacter = $0
+                    }
                 } else {
                     ContentUnavailableView(
                         "Nothing to look up",
@@ -195,33 +226,15 @@ struct LookupResultView: View {
     }
 }
 
-/// The per-character breakdown — one `HanBox` per character, and the owner
-/// of the exclusive focus that drives stroke animation. Tapping the
-/// animation box focuses it and starts its animation; tapping it again,
-/// or any other box taking focus (or a word card, which swaps the
-/// character list out), clears focus and the running animation stops.
-/// Exactly one animation box can be focused at a time.
+/// The per-character breakdown — one `HanBox` per character. Tapping a
+/// character's header glyph reports it upward through `onAnimate`, which is
+/// how the single shared stroke-animation popup gets its subject; the list
+/// itself owns no animation state.
 private struct CharacterBoxList: View {
     let characters: [WordCharacter]
-
-    /// The focused animation box's character; `nil` = nothing focused
-    /// (every animation stopped).
-    @State private var focus: WordCharacter.ID?
-
-    init(characters: [WordCharacter]) {
-        self.characters = characters
-        _focus = State(initialValue: Self.initialFocus(for: characters))
-    }
-
-    /// -HCCRStrokeTest focuses the first character's box as soon as the
-    /// list appears, so each phase autoplays for screenshots; production
-    /// starts with nothing focused.
-    private static func initialFocus(
-        for characters: [WordCharacter]
-    ) -> WordCharacter.ID? {
-        guard StrokeAnimationBox.autoplayInTests else { return nil }
-        return characters.first?.id
-    }
+    /// Called with the tapped character, so `LookupResultView` can present
+    /// the one stroke-animation popup for it.
+    let onAnimate: (WordCharacter) -> Void
 
     var body: some View {
         ForEach(characters) { character in
@@ -230,13 +243,7 @@ private struct CharacterBoxList: View {
                 entries: character.entries,
                 phrases: character.phrases,
                 characterID: character.id,
-                focus: focus,
-                onFocus: { focus = focus == character.id ? nil : character.id })
-        }
-        .onChange(of: characters) { _, _ in
-            // A different word (or session — the cover is reused) means
-            // focus is gone; the test flag re-focuses the first box instead.
-            focus = Self.initialFocus(for: characters)
+                onAnimate: { onAnimate(character) })
         }
     }
 }
@@ -247,23 +254,23 @@ private struct CharacterBoxList: View {
 /// entries and each of its characters — the two layouts are deliberately
 /// identical.
 ///
-/// For a single Han character the header's text is replaced by one
-/// stroke-order animation box (hanziwriter-swift) drawing the input
-/// character itself — never a second box for the traditional form: a
-/// simplified character can map to several traditional ones, so
-/// `TraditionalForms` decides where they go — the one form the entries
-/// share at the header's trailing corner, forms that differ per reading on
-/// their own rows. Focus (owned by `CharacterBoxList`) drives the box: a
-/// focused box plays its strokes, an unfocused one shows the idle glyph.
+/// For a single Han character the header's text is replaced by one tappable
+/// square glyph drawing the input character itself — never a second glyph
+/// for the traditional form: a simplified character can map to several
+/// traditional ones, so `TraditionalForms` decides where they go — the one
+/// form the entries share at the header's trailing corner, forms that differ
+/// per reading on their own rows. The glyph draws the character statically
+/// (no web view); tapping it reports up through `onAnimate`, and the single
+/// shared popup plays the strokes.
 ///
 /// A single Han character box also carries that character's most frequent
 /// dictionary words: the top few stay visible and tapping the box anywhere
-/// but the animation square (which keeps its own tap) expands the full
-/// list and collapses it again. The words arrive resolved on
-/// `WordCharacter`, so toggling is pure view state.
+/// but the glyph (which keeps its own tap) expands the full list and
+/// collapses it again. The words arrive resolved on `WordCharacter`, so
+/// toggling is pure view state.
 private struct HanBox: View {
-    /// The looked-up text: the header line's content, and the character
-    /// the animation box draws.
+    /// The looked-up text: the header line's content, and what the header
+    /// glyph draws.
     let text: String
     let entries: [DictEntry]
     /// The character's most frequent dictionary words, most frequent first
@@ -274,17 +281,19 @@ private struct HanBox: View {
     /// glance, short enough to keep the box compact.
     private static let collapsedPhraseCount = 3
 
+    /// Edge length of the header's square glyph, in points — the same
+    /// footprint the inline animation box used to take.
+    private static let glyphSize: CGFloat = 64
+
     /// Expansion state of the frequent-words list.
     @State private var isExpanded = false
 
     /// Identity of the character this box breaks down; nil for the
-    /// word-level box, which never has an animation box.
+    /// word-level box, which never has a header glyph.
     var characterID: WordCharacter.ID?
-    /// The list's exclusive animation-box focus.
-    var focus: WordCharacter.ID?
-    /// Called when the animation box was tapped (or its stroke data failed
-    /// to load) — `CharacterBoxList` toggles focus with it.
-    var onFocus: (() -> Void)?
+    /// Called when the header glyph was tapped — `CharacterBoxList` reports
+    /// it up so the single stroke-animation popup can be presented.
+    var onAnimate: (() -> Void)?
 
     /// The single Han character whose stroke order this box can animate,
     /// if any — multi-character words and latin text cannot be animated.
@@ -304,7 +313,7 @@ private struct HanBox: View {
             header(sharing: forms.shared)
             // Everything below the header toggles the word list. The header
             // is deliberately excluded: for a single Han character it is the
-            // animation square, which owns its own tap, so the two gestures
+            // tappable glyph, which owns its own tap, so the two gestures
             // can never fight over one touch.
             VStack(alignment: .leading, spacing: 8) {
                 ReadingRows(entries: entries,
@@ -326,14 +335,14 @@ private struct HanBox: View {
         )
     }
 
-    /// Animation-box header for single Han characters (see the type
-    /// comment) — the plain text header everywhere else. Either way the line
-    /// ends at the box's trailing corner with the box's one shared
-    /// traditional spelling, when its entries have one.
+    /// Header-glyph header for single Han characters (see the type comment)
+    /// — the plain text header everywhere else. Either way the line ends at
+    /// the box's trailing corner with the box's one shared traditional
+    /// spelling, when its entries have one.
     @ViewBuilder private func header(sharing traditional: String?) -> some View {
-        if let character = animatableCharacter, let characterID {
+        if let character = animatableCharacter, characterID != nil {
             headerLine(alignment: .center, sharing: traditional) {
-                animationBox(character, isPlaying: focus == characterID)
+                headerGlyph(character)
             }
         } else {
             headerLine(sharing: traditional) {
@@ -367,21 +376,27 @@ private struct HanBox: View {
         }
     }
 
-    private func animationBox(
-        _ character: String,
-        isPlaying: Bool
-    ) -> some View {
-        StrokeAnimationBox(
-            character: character,
-            isPlaying: isPlaying,
-            onFailure: { onFocus?() })
-            .frame(width: StrokeAnimationBox.size,
-                   height: StrokeAnimationBox.size)
+    /// The header's tappable square glyph for a single Han character: the
+    /// character drawn statically (no web view — the animation lives in the
+    /// shared popup). Tapping it presents that popup, so stroke order is one
+    /// tap away without mounting one web view per character box.
+    private func headerGlyph(_ character: String) -> some View {
+        Text(character)
+            .font(.system(size: 34, weight: .medium))
+            .frame(width: Self.glyphSize, height: Self.glyphSize)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(.tertiarySystemBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color(.separator), lineWidth: 1)
+            )
             .contentShape(Rectangle())
-            .onTapGesture { onFocus?() }
+            .onTapGesture { onAnimate?() }
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("\(character), stroke order")
-            .accessibilityHint("Plays the stroke animation. Tap again to stop.")
+            .accessibilityHint("Opens the animated stroke-order view.")
     }
 
     /// The frequent-word list: a Divider and a small header (the tap target
@@ -507,71 +522,122 @@ private struct ReadingRows: View {
     }
 }
 
-/// A small square box that draws the stroke order of `character` using
-/// hanziwriter-swift (a WKWebView hosting the bundled hanzi-writer.js).
-/// Idle it shows the character itself; while playing (focused) it shows a
-/// light stroke outline that bright orange strokes are drawn over — plus a
-/// matching orange ring on the box — so an active animation is obvious at
-/// a glance. The strokes replay on a loop while focus lasts; tapping the
-/// box drops focus and stops it. Stroke geometry comes from the bundled
-/// stroke_data.db — no network — with the CDN only as a safety net for
-/// characters that set does not cover.
+/// The single stroke-order popup: a large square that animates
+/// `character`'s stroke order, presented as a bottom sheet for whichever
+/// character glyph was tapped. Exactly one ever exists (owned by
+/// `LookupResultView`), so the app mounts one web view per animation
+/// instead of one per character box. The animation loops while the sheet is
+/// up; drag down or tap Done to dismiss, which unmounts the web view.
+private struct StrokeAnimationPopup: View {
+    /// The Han character to animate.
+    let character: String
+    /// The character's one shared traditional spelling, when its entries
+    /// have one — shown beside the title, as the box header does.
+    var traditional: String?
+
+    @Environment(\.dismiss) private var dismiss
+    /// Set when stroke data cannot be loaded; the popup then shows the
+    /// character itself with a note instead of an empty square.
+    @State private var failed = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(character)
+                        .font(.largeTitle.weight(.semibold))
+                    if let traditional {
+                        Text(traditional)
+                            .font(.largeTitle.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Traditional form \(traditional)")
+                    }
+                    Spacer(minLength: 8)
+                    Button("Done") { dismiss() }
+                        .accessibilityLabel("Close stroke order")
+                }
+
+                ZStack {
+                    StrokeAnimationBox(character: character,
+                                       edge: StrokeAnimationBox.popupSize,
+                                       onFailure: { failed = true })
+                    // Data-less fallback: the same glyph the header shows,
+                    // so a character outside the bundled set is still drawn.
+                    if failed {
+                        Text(character)
+                            .font(.system(size: 120, weight: .medium))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+                if failed {
+                    Text("Stroke data isn't available offline for this character.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+/// The stroke-order animation canvas: a square that draws `character` with
+/// hanziwriter-swift (a WKWebView hosting the bundled hanzi-writer.js). The
+/// strokes replay on a loop over a light guide outline — orange, with a
+/// matching orange ring — so an active animation is obvious at a glance.
+/// The square is sized by `edge`; only `StrokeAnimationPopup` uses it, and
+/// it renders it large.
 ///
-/// Stopping simply unmounts the web view — which is also why `detach()`
-/// removes the library's script message handlers first: HanziWriter
-/// retains its WKWebView, and the web view's message controller retains
-/// the writer, so without breaking that cycle every play would leak a
-/// web view.
+/// While the popup is up the web view is mounted; dismissing the popup
+/// unmounts it — which is also why `detach()` removes the library's script
+/// message handlers first: HanziWriter retains its WKWebView, and the web
+/// view's message controller retains the writer, so without breaking that
+/// cycle every play would leak a web view.
 private struct StrokeAnimationBox: View {
-    /// Edge length of the square box, in points.
-    static let size: CGFloat = 64
+    /// Edge length of the popup's animation square, in points.
+    static let popupSize: CGFloat = 240
 
     let character: String
-    let isPlaying: Bool
+    /// Edge length of the square, in points.
+    let edge: CGFloat
     /// Called when stroke data cannot be loaded (a character outside the
-    /// bundled set, offline): fall back to the idle glyph.
+    /// bundled set, offline): the popup falls back to the idle glyph.
     let onFailure: () -> Void
 
     /// The writer behind the currently mounted `HWView`, captured in
-    /// `onMount` so it can be detached when playback stops.
+    /// `onMount` so it can be detached when the box goes away.
     @State private var mountedWriter: HanziWriter?
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
             .fill(Color(.tertiarySystemBackground))
             .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(
-                        isPlaying
-                            ? Color(.systemOrange)
-                            : Color(.separator),
-                        lineWidth: isPlaying ? 2 : 1)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color(.systemOrange), lineWidth: 2)
             }
             .overlay {
-                if isPlaying {
-                    HWView(options: options, character: character) { writer in
-                        mountedWriter = writer
-                        // Replay on a loop while focus lasts (hanzi-writer
-                        // pauses delayBetweenLoops, 2 s, between rounds).
-                        writer.loopCharacterAnimation()
-                    }
-                    // The web view only ever renders: if it claimed touches,
-                    // WKWebView would swallow the tap before the box's own
-                    // gesture saw it — and tapping again is how a running
-                    // animation is stopped.
-                    .allowsHitTesting(false)
-                    .onDisappear { detach() }
-                } else {
-                    Text(character)
-                        .font(.system(size: 34, weight: .medium))
+                HWView(options: options, character: character) { writer in
+                    mountedWriter = writer
+                    // Replay on a loop for as long as the popup is up
+                    // (hanzi-writer pauses delayBetweenLoops, 2 s, between
+                    // rounds).
+                    writer.loopCharacterAnimation()
                 }
+                // The web view only ever renders: if it claimed touches,
+                // WKWebView would swallow the popup's controls.
+                .allowsHitTesting(false)
+                .onDisappear { detach() }
             }
+            .frame(width: edge, height: edge)
     }
 
     private var options: HWOptions {
         var options = HWOptions()
-        options.width = Double(Self.size)
-        options.height = Double(Self.size)
+        options.width = Double(edge)
+        options.height = Double(edge)
         options.padding = 4
         options.showOutline = true
         options.showCharacter = false
@@ -653,9 +719,10 @@ private struct StrokeAnimationBox: View {
         "quiz.onComplete", "quiz.onCorrectStroke", "quiz.onMistake",
     ]
 
-    /// DEBUG: `-HCCRStrokeTest` focuses the first character box as soon as
-    /// its list appears (see `CharacterBoxList`), so the animation can be
-    /// verified from simctl (which cannot tap). Production never autoplays.
+    /// DEBUG: `-HCCRStrokeTest` opens the first character's stroke-order
+    /// popup as soon as a lookup resolves (see `LookupResultView`), so the
+    /// animation can be verified from simctl (which cannot tap). Production
+    /// never presents it automatically.
     static var autoplayInTests: Bool {
         #if DEBUG
         return ProcessInfo.processInfo.arguments.contains("-HCCRStrokeTest")
