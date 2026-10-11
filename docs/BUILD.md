@@ -383,13 +383,22 @@ dependency:
 
 | Object | Value |
 |---|---|
-| `XCRemoteSwiftPackageReference` (68138307) | `https://github.com/pepebecker/hanziwriter-swift.git`, `upToNextMajorVersion 0.1.0` |
+| `XCLocalSwiftPackageReference` (68138307) | `relativePath = Packages/hanziwriter-swift` — a vendored copy of `hanziwriter-swift` 0.1.0 |
 | `XCSwiftPackageProductDependency` (68138308) | product `HanziWriter`, in the target's `packageProductDependencies` |
 | `PBXBuildFile` (68138309) | product reference in the `PBXFrameworksBuildPhase` (6813823C) |
 
-`hanviet.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`
-pins 0.1.0; the first build resolves the package from the network
-(`xcodebuild -resolvePackageDependencies -project hanviet.xcodeproj -scheme hanviet`).
+It is a *local* package, so resolution needs no network and there is no
+`Package.resolved`.
+
+**Why it is vendored:** upstream 0.1.0 declares `resources: [.copy("Resources")]`,
+which leaves a folder named `Resources/` at the top of
+`HanziWriter_HanziWriter.bundle`. `codesign` rejects that flat layout with
+`bundle format unrecognized, invalid, or unsuitable`, so **simulator** builds —
+which ad-hoc sign the bundle — died at `Command CodeSign failed with a nonzero
+exit code`, while device builds (which never sign that bundle) succeeded. The
+vendored copy uses `.process("Resources")` instead, giving a flat bundle, and
+drops the matching `subdirectory: "Resources"` argument from the two
+`url(forResource:)` calls in `Sources/HanziWriter/HanziWriter.swift`.
 
 Runtime behaviour lives in `StrokeAnimationPopup` (the sheet) and
 `StrokeAnimationBox` (the canvas) in `hanviet/LookupResultView.swift`:
