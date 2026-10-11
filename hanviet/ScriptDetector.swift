@@ -38,7 +38,9 @@ import Foundation
 import NaturalLanguage
 
 /// The two Chinese scripts the app recognizes and looks up.
-nonisolated enum ChineseScript: String, CaseIterable, Sendable, Identifiable {
+/// `Codable` so history entries (`LookupHistory`) can persist the script a
+/// word was looked up in.
+nonisolated enum ChineseScript: String, CaseIterable, Sendable, Identifiable, Codable {
     case simplified
     case traditional
 

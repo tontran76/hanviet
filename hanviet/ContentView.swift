@@ -38,13 +38,35 @@ final class RecognitionModel: ObservableObject {
     /// card per segmented word) a reasonable width — see LookupResultView.
     static let maxInputCharacters = 8
 
+    /// UserDefaults key of the default Simplified/Traditional mode (settings →
+    /// Character). Read here for the launch value and written by SettingsView's
+    /// picker via `@AppStorage`.
+    static let defaultScriptDefaultsKey = "defaultCharacterScript"
+
+    /// The persisted default mode — `.simplified` until the user picks
+    /// otherwise in settings.
+    static var storedDefaultScript: ChineseScript {
+        guard let raw = UserDefaults.standard.string(forKey: defaultScriptDefaultsKey),
+              let script = ChineseScript(rawValue: raw) else { return .simplified }
+        return script
+    }
+
+    /// The idle status prompt, phrased for `script` — the single place the
+    /// default "Draw a … Chinese character" string is assembled. Reused by the
+    /// initial value, `init`, and `setCandidates` (when it installs an empty
+    /// row), so every empty-canvas state reads the same way and always names
+    /// the current Simplified/Traditional mode.
+    static func drawPrompt(for script: ChineseScript) -> String {
+        "Draw a \(script.label) Chinese character"
+    }
+
     @Published var collector = StrokeCollector()
     @Published var candidates: [Candidate] = []
     @Published var latencyMs: Double?
     @Published var preprocessMs: Double?
     @Published var inferenceMs: Double?
     @Published var isRecognizing = false
-    @Published var status: String = "Draw a Chinese character"
+    @Published var status: String = drawPrompt(for: .simplified)
 
     /// Content of the editable text box. Candidates are appended here when the
     /// user taps one; the field itself stays a plain, freely editable TextField.
@@ -56,6 +78,10 @@ final class RecognitionModel: ObservableObject {
     /// results screen (full-screen cover).
     @Published var lookupSession: LookupSession?
 
+    /// The last 50 successful lookups, recorded by `lookup()` and shown on
+    /// the settings screen (`SettingsView` observes this store directly).
+    let history = LookupHistoryStore()
+
     /// Which script the handwriting model and the results screen work in.
     ///
     /// The mode follows the text box: typing or pasting auto-detects the script
@@ -63,6 +89,11 @@ final class RecognitionModel: ObservableObject {
     /// switch is manual only while the box is empty (`canToggleMode`). A
     /// recognized character never moves it — that edit is an *output* of the
     /// model, not user input.
+    ///
+    /// The **starting** value is the default mode chosen on the settings
+    /// screen (`storedDefaultScript`); typing/pasting then overrides it as
+    /// before, and with an empty box the picker and the settings default
+    /// decide it.
     @Published var script: ChineseScript = .simplified
 
     /// What the text box currently holds, script-wise (`ScriptDetector`).
@@ -103,6 +134,9 @@ final class RecognitionModel: ObservableObject {
     private var recognitionGeneration = 0
 
     init() {
+        // The default mode persisted on the settings screen decides which
+        // model reads the first drawing of the session.
+        script = Self.storedDefaultScript
         simplifiedEngine = Self.makeEngine(prefix: nil, charset: "charset")
         traditionalEngine = Self.makeEngine(prefix: "model-trad",
                                             charset: "charset-trad")
@@ -113,7 +147,7 @@ final class RecognitionModel: ObservableObject {
         } else if traditionalEngine == nil {
             status = "Traditional model failed to load"
         } else {
-            status = "Draw a Chinese character"
+            status = Self.drawPrompt(for: script)
         }
     }
 
@@ -148,7 +182,6 @@ final class RecognitionModel: ObservableObject {
         latencyMs = nil
         preprocessMs = nil
         inferenceMs = nil
-        status = "Draw a Chinese character"
     }
 
     /// Clears the text box only — the canvas is left untouched. The box is now
@@ -260,6 +293,9 @@ final class RecognitionModel: ObservableObject {
                 } else {
                     self.status = previousStatus
                     self.lookupSession = session
+                    // A lookup that produced a results screen is what the
+                    // settings screen's history lists (newest first, capped).
+                    self.history.record(text: text, script: target)
                 }
             }
         }
@@ -301,10 +337,15 @@ final class RecognitionModel: ObservableObject {
     }
 
     /// Installs a fresh candidate row, dropping the re-selection bookkeeping of
-    /// the list it replaces.
+    /// the list it replaces. An empty row also resets the status to the idle
+    /// draw prompt for the current script (see `drawPrompt`); callers that need
+    /// a different empty-state message set `status` after this call.
     private func setCandidates(_ newCandidates: [Candidate]) {
         candidates = newCandidates
         lastSelection = nil
+        if newCandidates.isEmpty {
+            status = Self.drawPrompt(for: script)
+        }
     }
 
     /// The `count` characters of `typedText` starting at `offset`, or nil when
@@ -325,7 +366,6 @@ final class RecognitionModel: ObservableObject {
         guard !collector.strokes.isEmpty else {
             setCandidates([])
             latencyMs = nil
-            status = "Draw a Chinese character"
             return
         }
         guard let image = CanvasRenderer.image(for: collector.strokes,
@@ -349,15 +389,29 @@ final class RecognitionModel: ObservableObject {
         }
     }
 
-    /// Called when the Simplified/Traditional switch moves. The strokes already
-    /// on the canvas are re-run through the newly selected model, so drawing a
-    /// character in one mode and switching to the other yields that model's
-    /// reading of the same strokes — no need to draw the character again. An
-    /// empty canvas has nothing to re-read (and its candidate row was already
-    /// cleared when the last one was consumed).
+    /// Called when the Simplified/Traditional switch moves. The candidate row
+    /// is always cleared first: its characters were read by the *other*
+    /// model, so keeping them selectable would let a simplified candidate
+    /// land in a traditional session (and vice versa) — exactly the
+    /// inconsistency the mode lock exists to prevent. If strokes are still
+    /// on the canvas they are then re-run through the newly selected model,
+    /// so drawing a character in one mode and switching to the other yields
+    /// that model's reading of the same strokes — no need to draw the
+    /// character again. An empty canvas has nothing to re-read (and its
+    /// candidate row was already consumed into the text box).
     func scriptDidChange() {
+        setCandidates([])
         guard !collector.strokes.isEmpty else { return }
         recognizeSettled()
+    }
+
+    /// Applies a new default mode (settings → Character) right away instead
+    /// of only at the next launch. Same rule as the on-screen picker: only
+    /// while the text box leaves the switch unlocked — with text on screen
+    /// the mode is pinned to the input's script and must not be moved.
+    func applyDefaultScript(_ newDefault: ChineseScript) {
+        guard canToggleMode else { return }
+        script = newDefault
     }
 
     // MARK: - Private
@@ -393,8 +447,8 @@ final class RecognitionModel: ObservableObject {
         // it instead of repopulating the candidate row for an empty canvas.
         guard !collector.strokes.isEmpty else { return }
         guard outcome.success else {
-            status = "Recognition failed"
             setCandidates([])
+            status = "Recognition failed"
             return
         }
         latencyMs = outcome.latencyMs
@@ -522,7 +576,10 @@ final class RecognitionModel: ObservableObject {
     /// Draws the stroke self-test, waits for the candidates, then flips the
     /// Simplified/Traditional mode exactly as the picker binding does and
     /// asserts recognition ran again on the *same* strokes — the console shows
-    /// two "[HCCR] recognize" lines with different scripts. Use with:
+    /// two "[HCCR] recognize" lines with different scripts. Phase 2 then taps
+    /// a candidate into the box, empties the box and flips again: the kept
+    /// candidate row must be cleared, or a character read by the old model
+    /// could still be tapped into the new mode's session. Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRModeSwitchTest
     /// and scrape the console for "[HCCR-MODESWITCH]".
     func runAutomatedModeSwitchTest() {
@@ -547,6 +604,22 @@ final class RecognitionModel: ObservableObject {
                   (strokesBefore > 0 && !candidates.isEmpty)
                     ? "PASS (re-ran on same strokes)"
                     : "FAIL (no re-run)")
+
+            // Phase 2 — the stale-row bug: tap a candidate (it lands in the
+            // box, the canvas empties, the row deliberately stays), clear the
+            // box so the switch unlocks, then flip. The row must not survive
+            // the flip: its characters were read by the other model.
+            if let top = candidates.first {
+                select(top)
+            }
+            clearText()
+            let rowBefore = candidates.count
+            script = script == .simplified ? .traditional : .simplified
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            NSLog("[HCCR-MODESWITCH] empty canvas row=%d -> after flip %d -> %@",
+                  rowBefore, candidates.count,
+                  candidates.isEmpty ? "PASS (stale row cleared)"
+                                     : "FAIL (old-mode candidates still tappable)")
         }
     }
 
@@ -847,6 +920,9 @@ struct ContentView: View {
     /// `DrawingCanvas.isLocked`): a tap only dismisses the keyboard.
     @FocusState private var textFocused: Bool
 
+    /// Presents the settings sheet (history, default mode, diagnostics).
+    @State private var showSettings = false
+
     /// Measured width of the candidate cards (excluding the centering inset).
     @State private var candidateRowWidth: CGFloat = 0
     /// Measured width of the horizontal scroll view that hosts them.
@@ -901,15 +977,36 @@ struct ContentView: View {
         .onChange(of: model.typedText) { _, _ in
             model.enforceInputLimit()
         }
-        // Switching the Simplified/Traditional mode re-runs recognition on the
-        // strokes already on the canvas, so the same drawing is read by the
-        // other model without having to draw the character again.
+        // Switching the Simplified/Traditional mode clears the candidate row
+        // (its characters were read by the other model) and re-runs
+        // recognition on the strokes already on the canvas, so the same
+        // drawing is read by the other model without having to draw the
+        // character again.
         .onChange(of: model.script) { _, _ in
             model.scriptDidChange()
         }
         // Dictionary results screen: word cards on top, matches below.
         .fullScreenCover(item: $model.lookupSession) { session in
             LookupResultView(session: session)
+        }
+        // Settings: lookup history, default character mode, diagnostics.
+        .sheet(isPresented: $showSettings) {
+            SettingsView(
+                history: model.history,
+                onSelect: { entry in
+                    // Restore the lookup exactly as it was recorded: the text
+                    // (which auto-detects the script when decisive), the
+                    // stored script for ambiguous input, then the lookup.
+                    model.textFieldDidChange(entry.text)
+                    model.script = entry.script
+                    model.lookup()
+                },
+                onDefaultScriptChanged: { script in
+                    model.applyDefaultScript(script)
+                },
+                latencyMs: model.latencyMs,
+                preprocessMs: model.preprocessMs,
+                inferenceMs: model.inferenceMs)
         }
         .onAppear {
             #if DEBUG
@@ -1002,7 +1099,7 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            latencyChip
+            settingsButton
         }
     }
 
@@ -1038,35 +1135,22 @@ struct ContentView: View {
             .accessibilityHidden(model.inputHint == nil)
     }
 
-    /// Latency readout. Both lines are always laid out — blank placeholders
-    /// before the first inference — so the header, and therefore every component
-    /// below it, keeps its height when a value arrives. Same trick as
-    /// `inputHintView`.
-    private var latencyChip: some View {
-        VStack(alignment: .trailing, spacing: 2) {
-            Text(model.latencyMs.map { String(format: "%.2f ms", $0) } ?? "latency —")
-                .font(.system(.callout, design: .monospaced).weight(.semibold))
-                .foregroundStyle(latencyColor)
-            Text(latencyBreakdown)
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(.secondary)
+    /// Settings entry point — a fixed-size gear in the header corner, the
+    /// spot the latency chip used to occupy (the numbers moved to
+    /// SettingsView's Diagnostics section). Constant size, so the header —
+    /// and with it the canvas geometry — never changes.
+    private var settingsButton: some View {
+        Button {
+            showSettings = true
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.title2)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(Color(.secondarySystemBackground)))
-        .accessibilityElement(children: .combine)
-    }
-
-    private var latencyColor: Color {
-        guard let latency = model.latencyMs else { return .secondary }
-        return latency < 5 ? .green : .orange
-    }
-
-    /// "prep 0.79 · ncnn 1.88", or a blank line of the same height before the
-    /// first inference has run.
-    private var latencyBreakdown: String {
-        guard let pre = model.preprocessMs, let inf = model.inferenceMs else { return " " }
-        return String(format: "prep %.2f · ncnn %.2f", pre, inf)
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .accessibilityLabel("Settings")
     }
 
     /// Editable output text box: tapped candidates land here and the user can

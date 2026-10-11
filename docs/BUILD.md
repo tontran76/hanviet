@@ -26,6 +26,8 @@ hanviet/
 │   ├── StrokeDataStore.swift       # read-only SQLite over stroke_data.db
 │   ├── LookupSession.swift         # cards + matches + readings + frequent words
 │   ├── LookupResultView.swift      # Layer 1: dictionary results screen
+│   ├── LookupHistory.swift         # last 50 lookups (UserDefaults, host-tested)
+│   ├── SettingsView.swift          # Layer 1: settings sheet (history + default)
 │   ├── Dictionary/
 │   │   └── dictionary.db           # CVDICT + Hán-Việt + word freq (17 MB,
 │   │                                #   committed, see 3.7 and 3.9)
@@ -55,6 +57,7 @@ hanviet/
 ├── scripts/native_smoke.sh         # host-side end-to-end test (both models)
 ├── scripts/segmenter_test.sh       # host-side segmentation + pinyin test
 ├── scripts/script_detector_test.sh # host-side simplified/traditional detector
+├── scripts/lookup_history_test.sh  # host-side lookup history store test
 ├── scripts/stroke_data_test.sh     # bundled stroke database test (host)
 └── tests/engine_smoke.cpp
 ```
@@ -226,9 +229,12 @@ in the simplified charset (乾 俱 著 藉) are read as traditional by
 `CFStringTransform`, so a tap could otherwise jump a simplified session to
 Traditional — whose model cannot read simplified glyph shapes.
 
-Switching the mode **re-runs recognition on the strokes already on the
-canvas** (`RecognitionModel.scriptDidChange`, wired to ContentView's
-`.onChange(of: model.script)`), so drawing a character in one mode and
+Switching the mode **clears the candidate row** (`RecognitionModel.scriptDidChange`,
+wired to ContentView's `.onChange(of: model.script)`): its characters were
+read by the other model, so leaving them selectable would let a simplified
+candidate land in a traditional session once the box is empty again — the
+mode lock would be defeated by the row. With strokes still on the canvas it
+then **re-runs recognition on them**, so drawing a character in one mode and
 switching to the other shows that model's reading of the same drawing — no
 need to draw it again. Strokes are not text, so this composes with the lock:
 with the box empty the picker is enabled, and a drawn character can be
@@ -505,6 +511,49 @@ Thiều Chửu, CC-CEDICT.
   tapping the box's animation square still drives the stroke animation, and
   tapping anywhere else in the box toggles the list.
 
+### 3.10 Settings screen (lookup history + default character mode)
+
+The header's gear button (`ContentView.settingsButton`, in the corner the
+latency chip used to occupy) presents `SettingsView` as a sheet: a Form in a
+NavigationStack, sectioned so more settings can be appended later without
+reshuffling the screen. History is **last** — it grows with every lookup and
+would push the fixed-size settings down the screen if it sat on top.
+
+* **Character** — the default Simplified/Traditional mode, stored under
+  `RecognitionModel.defaultScriptDefaultsKey` and read by
+  `RecognitionModel.init` at launch. Changing it applies immediately through
+  `applyDefaultScript`, which obeys the same lock as the on-screen picker
+  (`canToggleMode`): with text in the box the mode is pinned to the input's
+  script and is not moved. Typing/pasting auto-detection keeps its existing
+  rules — the default only decides the mode while the box is empty.
+* **Diagnostics** — the per-stage latency the header chip used to show
+  (`latencyMs` / preprocess / NCNN), moved here so removing the chip loses no
+  numbers.
+* **History** — the last 50 successful dictionary lookups, newest first
+  (`LookupHistoryStore` in `hanviet/LookupHistory.swift`). One entry is one
+  tap of the Look up button that produced a results screen: the text, the
+  script it was rendered in and the date (`HistoryEntry`). Storage is JSON in
+  UserDefaults (`lookupHistory.v1`) — 50 short entries are a few KB, so there
+  is nothing to gain from SQLite; corrupt data decodes to an empty history.
+  Re-looking up the same text in the same script moves the existing entry to
+  the front instead of stacking a duplicate. Tapping a row restores the text
+  and script, dismisses the sheet and re-runs the lookup; a Clear row empties
+  the store.
+* **Character** — the default Simplified/Traditional mode, stored under
+  `RecognitionModel.defaultScriptDefaultsKey` and read by
+  `RecognitionModel.init` at launch. Changing it applies immediately through
+  `applyDefaultScript`, which obeys the same lock as the on-screen picker
+  (`canToggleMode`): with text in the box the mode is pinned to the input's
+  script and is not moved. Typing/pasting auto-detection keeps its existing
+  rules — the default only decides the mode while the box is empty.
+* **Diagnostics** — the per-stage latency the header chip used to show
+  (`latencyMs` / preprocess / NCNN), moved here so removing the chip loses no
+  numbers.
+
+The store is pure Foundation (no UI types) and host-tested by
+`scripts/lookup_history_test.sh`, which compiles `Segmenter.swift`,
+`ScriptDetector.swift` and `LookupHistory.swift` unchanged.
+
 ## 4. Optional CMake equivalent
 
 CMake is only needed if you build the native core as a separate static library
@@ -538,6 +587,7 @@ scripts/native_smoke.sh           # Layer 3 + both real models end-to-end (host)
 scripts/stroke_collector_test.sh  # stroke separation + raster pen rule (host)
 scripts/segmenter_test.sh         # segmentation + pinyin + CVDICT queries (host)
 scripts/script_detector_test.sh   # simplified/traditional input detector (host)
+scripts/lookup_history_test.sh    # lookup history store behind settings (host)
 scripts/stroke_data_test.sh       # bundled stroke database contents (host)
 ```
 
@@ -550,6 +600,15 @@ that read as traditional (乾 俱 著 藉). It also pins the two rules
 `RecognitionModel` derives from it — `locksMode` (only `.empty` leaves the
 Simplified/Traditional switch unlocked) and `isLookupable` (only `.empty` and
 `.invalid` disable Look up).
+
+`scripts/lookup_history_test.sh` compiles the production `Segmenter.swift`,
+`ScriptDetector.swift` and `LookupHistory.swift` unchanged and pins the
+lookup history behind the settings screen (section 3.10): newest-first order,
+the move-to-front dedup of the same (text, script) pair, the 50-entry cap
+with the newest surviving, clear, the UserDefaults round trip (texts, ids
+and sub-second dates — the store encodes dates as seconds-since-reference
+doubles, since ISO-8601 would truncate) and the corrupt-data fallback to an
+empty history.
 
 `scripts/segmenter_test.sh` compiles the production `Segmenter.swift`,
 `ScriptDetector.swift`, `DictionaryDatabase.swift` and `LookupSession.swift`

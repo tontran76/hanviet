@@ -440,7 +440,7 @@
 /* Begin XCLocalSwiftPackageReference section */
 		681383073075A9370055628F /* XCLocalSwiftPackageReference "Packages/hanziwriter-swift" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Packages/hanziwriter-swift;
+			relativePath = "Packages/hanziwriter-swift";
 		};
 /* End XCLocalSwiftPackageReference section */
 
