@@ -7,9 +7,8 @@
 //  Build & run: scripts/native_smoke.sh  (runs both shipped models)
 //
 //  Usage: engine_smoke [dir [param [bin [charset [expectedClasses]]]]]
-//    defaults: hanviet/Model model.ncnn.param model.ncnn.bin charset.json 3755
-//    traditional: hanviet/ModelTraditional model-trad.ncnn.param
-//                 model-trad.ncnn.bin charset-trad.json 4803
+//    defaults: hanviet/Model model.ncnn.param model.ncnn.bin charset.json 9574
+//    (the single unified model — one charset covers simplified + traditional)
 
 #include <chrono>
 #include <cstdio>
@@ -42,7 +41,7 @@ int main(int argc, char** argv) {
     const std::string paramName = argc > 2 ? argv[2] : "model.ncnn.param";
     const std::string binName = argc > 3 ? argv[3] : "model.ncnn.bin";
     const std::string charsetName = argc > 4 ? argv[4] : "charset.json";
-    const size_t expectedClasses = argc > 5 ? static_cast<size_t>(std::stoul(argv[5])) : 3755;
+    const size_t expectedClasses = argc > 5 ? static_cast<size_t>(std::stoul(argv[5])) : 9574;
 
     std::printf("model: %s/%s (charset %s, expect %zu classes)\n",
                 dir.c_str(), paramName.c_str(), charsetName.c_str(), expectedClasses);

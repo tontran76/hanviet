@@ -22,29 +22,31 @@ hanviet/
 │   ├── Segmenter.swift             # input -> dictionary word cards (hybrid:
 │   │                                #   NLTokenizer boundaries + CVDICT repair)
 │   ├── ScriptDetector.swift        # simplified/traditional input classification
+│   │                                #   (derives each lookup's script — see 3.5.1)
 │   ├── DictionaryDatabase.swift    # read-only SQLite over dictionary.db
 │   ├── StrokeDataStore.swift       # read-only SQLite over stroke_data.db
+│   ├── CharacterDataStore.swift    # read-only SQLite over character_data.db
 │   ├── LookupSession.swift         # cards + matches + readings + frequent words
+│   │                                #   + structure (each card carries its own script)
 │   ├── LookupResultView.swift      # Layer 1: dictionary results screen
 │   ├── LookupHistory.swift         # last 50 lookups (UserDefaults, host-tested)
-│   ├── SettingsView.swift          # Layer 1: settings sheet (history + default)
+│   ├── SettingsView.swift          # Layer 1: settings sheet (history + diagnostics)
 │   ├── Dictionary/
 │   │   └── dictionary.db           # CVDICT + Hán-Việt + word freq (17 MB,
 │   │                                #   committed, see 3.7 and 3.9)
 │   ├── StrokeData/
 │   │   └── stroke_data.db          # stroke order (37 MB, committed, see 3.8)
+│   ├── CharacterData/
+│   │   └── character_data.db       # radical + strokes + parts (1.1 MB,
+│   │                                #   committed, see 3.11)
 │   ├── Native/
 │   │   ├── preprocess.c/.h         # VERBATIM copy of src/cpp/ (zero drift)
 │   │   ├── HandwrittenEngine.hpp/.cpp   # Layer 3: NCNN runner
 │   │   └── HandwrittenEngineWrapper.h/.mm  # Layer 2: ObjC++ facade
-│   ├── Model/                      # simplified model (copied to bundle root)
-│   │   ├── model.ncnn.param  (7.6 KB,  in0 -> out0, 3755 logits)
-│   │   ├── model.ncnn.bin    (4.1 MB, INT8)
-│   │   └── charset.json      (3,755 characters)
-│   └── ModelTraditional/           # traditional model (see 3.5)
-│       ├── model-trad.ncnn.param  (7.5 KB,  in0 -> out0, 4803 logits)
-│       ├── model-trad.ncnn.bin    (8.1 MB, INT8)
-│       └── charset-trad.json      (4,803 characters)
+│   ├── Model/                      # unified model, both scripts (see 3.5)
+│   │   ├── model.ncnn.param  (7.5 KB,  in0 -> out0, 9574 logits)
+│   │   ├── model.ncnn.bin    (14 MB, INT8)
+│   │   └── charset.json      (9,574 characters: simplified + traditional)
 ├── third_party/                    # NOT in the synced group (vendored, gitignored)
 │   ├── ncnn.xcframework            # ncnn-20260526-apple.zip (CPU-only)
 │   └── openmp.xcframework          # required: ncnn references omp_* symbols
@@ -53,12 +55,15 @@ hanviet/
 ├── scripts/gen_sqlite.py           # CVDICT + hanviet.csv + word freq -> db
 ├── scripts/fetch_stroke_data.sh    # refreshes stroke_data.db (see 3.8)
 ├── scripts/gen_stroke_db.py        # hanzi-writer-data -> stroke_data.db
-├── scripts/fetch_traditional_model.sh  # refreshes the traditional model (3.5)
-├── scripts/native_smoke.sh         # host-side end-to-end test (both models)
+├── scripts/fetch_character_data.sh # refreshes character_data.db (see 3.11)
+├── scripts/gen_character_db.py     # IDS.TXT + Unihan.zip -> character_data.db
+├── scripts/fetch_model.sh            # refreshes the unified model (3.5)
+├── scripts/native_smoke.sh         # host-side end-to-end test (the model)
 ├── scripts/segmenter_test.sh       # host-side segmentation + pinyin test
 ├── scripts/script_detector_test.sh # host-side simplified/traditional detector
 ├── scripts/lookup_history_test.sh  # host-side lookup history store test
 ├── scripts/stroke_data_test.sh     # bundled stroke database test (host)
+├── scripts/character_data_test.sh  # bundled character database + store (host)
 └── tests/engine_smoke.cpp
 ```
 
@@ -137,137 +142,124 @@ undefined `_omp_get_thread_num` etc. (ncnn is built with `NCNN_OPENMP=ON`).
 
 ### 3.5 Model assets (bundle embedding)
 
-The app ships **one handwriting model per script** — simplified and
-traditional — and picks between them with the Simplified/Traditional switch
-(see 3.5.1). Both live inside the synchronized root group, so Xcode's
-Resources build phase copies them into the app bundle root — no manual phase
-entry. Because the sync group copies `hanviet/**` **flat** and lookups are by
-name (`Bundle.main.path(forResource:ofType:)`), the two asset sets must use
-distinct file names or they would collide:
+The app ships **one handwriting model that reads both scripts** — simplified
+and traditional glyphs come out of the same net (see 3.5.1 for how a lookup's
+script is derived instead of selected). It lives inside the synchronized root
+group, so Xcode's Resources build phase copies it into the app bundle root —
+no manual phase entry:
 
-| Script | Directory | Param / bin / charset (bundle names) | Classes |
-|---|---|---|---|
-| Simplified | `hanviet/Model/` | `model.ncnn.param` / `model.ncnn.bin` / `charset.json` | 3,755 |
-| Traditional | `hanviet/ModelTraditional/` | `model-trad.ncnn.param` / `model-trad.ncnn.bin` / `charset-trad.json` | 4,803 |
+| Directory | Param / bin / charset (bundle names) | Classes |
+|---|---|---|
+| `hanviet/Model/` | `model.ncnn.param` / `model.ncnn.bin` / `charset.json` | 9,574 |
 
 Verify after a build:
 
 ```bash
 ls "$BUILT_PRODUCTS_DIR/hanviet.app" | grep -E 'param|bin|json'
-# charset-trad.json  charset.json
-# model-trad.ncnn.bin  model-trad.ncnn.param
-# model.ncnn.bin       model.ncnn.param
+# charset.json  model.ncnn.bin  model.ncnn.param
 ```
 
-Both are built by the same Layer 3 runner: MobileNetV2, 1-channel 64×64 input
-on blob `in0`, logits on blob `out0`, INT8 weights, and the *same*
-`preprocess.c` — the traditional model was trained with
-`traditional-hccr/normalize.py`, a byte-identical port of that C source. So
-`HandwrittenEngine` is agnostic to which one it holds;
-`RecognitionModel.init` builds one `HandwrittenEngineWrapper` per asset set
-and only the selected script's engine runs a given recognition (they share
-the one serial inference queue). Loading both costs ~13 MB of weights and
-neither is touched while the other runs.
-
-Both pairs are **committed** to the repo (like `dictionary.db`): a fresh clone
-builds with no Python and no network. To refresh the traditional model from
-its training repo (`traditional-hccr`):
+Layer 3 runner contract: MobileNetV2, 1-channel 64×64 input on blob `in0`,
+logits on blob `out0`, INT8 weights, and the *same* `preprocess.c` — the model
+was trained with `hanviet-hccr/normalize.py`, a byte-identical port of that C
+source. The charset holds 9,574 characters spanning both scripts, so
+`HandwrittenEngine` and `RecognitionModel` hold exactly one
+`HandwrittenEngineWrapper` (`model.ncnn` + `charset`) and nothing has to be
+selected at recognition time. The pair is **committed** to the repo (like
+`dictionary.db`): a fresh clone builds with no Python and no network. To
+refresh it from its training repo (`hanviet-hccr`):
 
 ```bash
-scripts/fetch_traditional_model.sh            # no-op while the files exist
-scripts/fetch_traditional_model.sh --update   # re-copy the INT8 export
-scripts/fetch_traditional_model.sh --update --src ~/git/traditional-hccr
+scripts/fetch_model.sh            # no-op while the files exist
+scripts/fetch_model.sh --update   # re-copy the INT8 export
+scripts/fetch_model.sh --update --src ~/git/hanviet-hccr
 ```
 
 The INT8 export (`model-int8.param` + `model-int8.bin`) is used; the
 non-quantized `model-opt.*` pair is the fallback if the bundled ncnn ever
-rejects the INT8 net. `scripts/native_smoke.sh` runs both shipped models on
-synthetic strokes and asserts the class counts (3,755 / 4,803).
+rejects the INT8 net. `scripts/native_smoke.sh` runs the shipped model on
+synthetic strokes and asserts the class count (9,574). One caution from
+bringing the unified model in: a *broken* INT8 net still loads and answers, it
+just answers the same thing for every drawing — always run the smoke test
+after refreshing the model (the training repo's README documents the two
+`ncnnoptimize`/calibration pitfalls that bite here).
 
-#### 3.5.1 Script switch (auto-detected, then locked)
+#### 3.5.1 Script derivation (no switch — one model reads both)
 
-The Simplified/Traditional picker selects which model recognizes the drawn
-character *and* which script the results screen treats as the headword. The
-mode follows the text box:
+There is no Simplified/Traditional picker anymore. The model recognizes either
+glyph shape, so the script is derived from the *text*, at two levels:
 
-| Text box (`ScriptDetector`) | Picker | Mode | Look up |
-|---|---|---|---|
-| `.empty` (empty / whitespace / punctuation only) | **enabled** | user's choice | disabled |
-| `.simplified` | locked → Simplified | set to Simplified | enabled |
-| `.traditional` | locked → Traditional | set to Traditional | enabled |
-| `.ambiguous` (你好, 中, 今天) | locked | unchanged | enabled |
-| `.invalid(.mixed)` | locked | unchanged | disabled + hint |
-| `.invalid(.nonChinese)` | locked | unchanged | disabled + hint |
+* **Session level** — `RecognitionModel.lookup()` computes
+  `ScriptDetector.derivedScript(for:fallback:)` over the whole input and stores
+  it on the session (and in history). Decisive text decides (学习 → simplified,
+  學習 → traditional); neutral (你好), mixed (學發) and empty input keep a
+  sticky fallback — the last decisive script, `.simplified` at launch
+  (`lastDecisiveScript`; `restoreScript` re-applies a history row's script).
+  That target feeds the `NLTokenizer` language for segmentation and is the
+  fallback for boxes that name no script.
+* **Box level** — `LookupSession.build` derives the same way per word card and
+  per character (`LookupWord.script` / `WordCharacter.script`), so each box on
+  the results screen renders in its own script: its headword, its frequent
+  words, and which spelling `AlternateForms` treats as the alternate
+  (学习 → 學習, 學習 → 学习). A **简/繁 pill** (`ScriptPill`) next to each
+  header — and on each word card — names that script whenever the item's own
+  text is decisive for one; script-neutral items show no pill rather than
+  claiming a script they don't assert.
+
+| Text box (`ScriptDetector`) | Derived target | Look up |
+|---|---|---|
+| `.empty` (empty / whitespace / punctuation only) | sticky fallback | disabled |
+| `.simplified` | `.simplified` | enabled |
+| `.traditional` | `.traditional` | enabled |
+| `.ambiguous` (你好, 中, 今天) | sticky fallback | enabled |
+| `.mixed` (学發) | sticky fallback (per box: each card's own script) | enabled |
+| `.invalid(.nonChinese)` | sticky fallback | disabled + hint |
 
 `RecognitionModel.textFieldDidChange(_:)` runs on every edit the user makes
 **to the text box** — typing, pasting, the keyboard's clear — and which the
-`TextField` binding routes there explicitly. It caps the input, classifies it
-and, when the result is decisively simplified or traditional, sets `script`.
-The lock itself is derived, not stored: `canToggleMode` is
-`!inputScript.locksMode`, i.e. true only on an empty box, which is what
-disables the picker (`.disabled(!model.canToggleMode)`). So as soon as there
-is text its script has been detected and the mode is pinned to it — the two
-scripts can never be mixed; clear the box to change modes.
-`InputScript.isLookupable` (not `.empty`, not `.invalid`) gates the Look up
-button, and `InputScript.problem` supplies the hint shown under the text box
-("Only Chinese characters can be looked up" / "Input mixes simplified and
-traditional characters") in a fixed-height slot so the canvas never resizes.
+`TextField` binding routes there explicitly. It caps the input and
+reclassifies it; `inputScript` drives `canLookup` (not `.empty`, not
+`.invalid`), and `InputScript.problem` supplies the hint shown under the text
+box ("Only Chinese characters can be looked up") in a fixed-height slot so the
+canvas never resizes. Mixed input is deliberately *not* an error: one model
+reads both scripts, so drawing 学 and then 發 is a normal flow, and the results
+screen stays legible because every card and box labels itself.
 
-Script-neutral text (`.ambiguous`) is valid whichever mode is active, so it
-leaves the mode where it was and is simply locked along with the rest
-(identical headwords in both scripts; only the expanded frequent-word lists
-follow the mode). Text that cannot be resolved — a mixture like 学發, or a
-non-Han token like `abc` — locks the switch too and disables Look up until it
-is corrected; a consequence is that CVDICT's latin rows (`3C`, `3P`, `%`)
-can no longer be looked up.
-
-Only typing/pasting drives the switch. A **recognized character never does**:
-tapping a candidate calls `RecognitionModel.select`, which refreshes
-`inputScript` (so the box locks and Look up is re-validated) but never touches
-`script`. That edit is an *output* of the selected model, and four characters
-in the simplified charset (乾 俱 著 藉) are read as traditional by
-`CFStringTransform`, so a tap could otherwise jump a simplified session to
-Traditional — whose model cannot read simplified glyph shapes.
-
-Switching the mode **clears the candidate row** (`RecognitionModel.scriptDidChange`,
-wired to ContentView's `.onChange(of: model.script)`): its characters were
-read by the other model, so leaving them selectable would let a simplified
-candidate land in a traditional session once the box is empty again — the
-mode lock would be defeated by the row. With strokes still on the canvas it
-then **re-runs recognition on them**, so drawing a character in one mode and
-switching to the other shows that model's reading of the same drawing — no
-need to draw it again. Strokes are not text, so this composes with the lock:
-with the box empty the picker is enabled, and a drawn character can be
-re-read at will until it is tapped into the box. Each pass is stamped
-(`recognitionGeneration`) so a slow in-flight run can never land on top of the
-newer one.
+Handwriting does not go through `textFieldDidChange`; a tapped candidate
+refreshes the classification itself (`RecognitionModel.select` →
+`refreshInputScript`), so the Look up button and the derived target always
+match the box. Nothing needs locking anymore: with one model there is no
+session for a stray candidate to be inconsistent with, and four characters in
+the charset (乾 俱 著 藉) that `CFStringTransform` reads as traditional-only
+simply produce a traditional-target box — which is correct, since that is the
+glyph the user drew.
 
 `hanviet/ScriptDetector.swift` is the classifier (host-tested; `form(of:in:)`
 is also used by `LookupSession` as a display fallback): per character,
 Foundation's `CFStringTransform` ("Traditional-Simplified" /
 "Simplified-Traditional") tells simplified-only (发), traditional-only (發)
 and common (中) apart; whitespace and punctuation are ignored; any other
-non-Han token — latin, digits, emoji — reads as `.invalid(.nonChinese)`, a
-mixture of the two scripts as `.invalid(.mixed)`, all-common text (你好) as
-`.ambiguous`, and nothing but whitespace/punctuation as `.empty`.
+non-Han token — latin, digits, emoji — reads as `.invalid(.nonChinese)`;
+all-common text (你好) as `.ambiguous`; a mixture of the two scripts (学發) as
+`.mixed` (valid); and nothing but whitespace/punctuation as `.empty`.
 
-DEBUG builds log which pipeline each stroke uses
-(`[HCCR] recognize script=simplified usingSimplifiedEngine=yes`), and the
-`-HCCRAutoStrokeTest`, `-HCCRAutoSelectTest`, `-HCCRModeSwitchTest`,
-`-HCCRSmallInkTest` and `-HCCRDetectionTest` launch arguments exercise the
-recognition pipeline, candidate selection, the mode-switch re-run, the small-ink
+DEBUG builds log every lookup (`[HCCR-LOOKUP] text=… cards=…`, which is where
+the derived target lands), and the `-HCCRAutoStrokeTest`,
+`-HCCRAutoSelectTest`, `-HCCRSmallInkTest` and `-HCCRDetectionTest` launch
+arguments exercise the recognition pipeline, candidate selection, the small-ink
 pen rule (3.6) and the text-box rules headlessly (scrape the console for
-`[HCCR]`, `[HCCR-SELECT]`, `[HCCR-MODESWITCH]`, `[HCCR-SMALLINK]`,
-`[HCCR-DETECT]`). `-HCCRDetectHintTest` just parks a mixed-script input in the
-box so the hint line, the locked picker and the disabled Look up button can be
-screenshotted together.
+`[HCCR]`, `[HCCR-SELECT]`, `[HCCR-SMALLINK]`, `[HCCR-DETECT]` — the last dumps
+every case's classification, derived target and Look up gate).
+`-HCCRDetectHintTest` parks a non-Chinese input in the box so the hint line
+and the disabled Look up button can be screenshotted together.
 
 
 ### 3.6 Rasterization: pen width vs. drawn size
 
 `CanvasRenderer` (in `hanviet/DrawingCanvas.swift`) turns the strokes into the
 grayscale image the engine takes: white paper, black round-cap strokes, drawn at
-the same pen width the user draws with (`RecognitionModel.strokeWidth`, 14 pt).
+the same pen width the user draws with (`RecognitionModel.strokeWidth`, **12 pt**
+— it was 14 pt until 2026-10-24).
 
 That pen width matters more than it looks. The engine's input is the ink's
 *bounding box* scaled to a 56 px square (`preprocess.c`), so what the model sees
@@ -277,21 +269,34 @@ models:
 
 | pen / ink | 3.5 % | 4.5 % | 5.0 % | 5.5 % | 6.5 % | 8.0 % | 12 % | 16 % |
 |---|---|---|---|---|---|---|---|---|
-| simplified (3755) | 99 | 98 | 97 | 98 | 97 | 95 | 10/24 | 1/24 |
-| traditional (4803) | 98 | 99 | 99 | 100 | 100 | 94 | 11/24 | 3/24 |
+| simplified (3755)¹ | 99 | 98 | 97 | 98 | 97 | 95 | 10/24 | 1/24 |
+| traditional (4803)¹ | 98 | 99 | 99 | 100 | 100 | 94 | 11/24 | 3/24 |
+
+¹ measured with the previous per-script models. The unified 9,574-class model
+(3.5) shares the cliff but is currently *worse* right at it: the same
+small-中 drawing reads as 宙 ~69 % (see the `-HCCRSmallInkTest` note in
+`RecognitionModel`) — a model-quality follow-up for the `hanviet-hccr`
+training repo, not an app-pipeline issue.
 
 (the last two columns are the 24-character sweep, included because they show
 the cliff: past ~9 % the strokes merge and the model reads the blobs —
 中 → 申, 口 → 田, 日 → 目.)
 
-At 14 pt that cliff only comes into reach for small writing: a character as tall
-as a third of the 370 pt canvas is 12.6 % pen (a hand-drawn 中 there scores
-中 55 % / 申 33 %), and at a quarter of the canvas it is 17 % (the models read
-呻/申). Half a canvas or more is ≤ 8 % and solid. So the raster is drawn at the
-user's pen width as-is — no adjustment. A `RasterPen` cap at 5 % of the ink was
-implemented and then removed again: the reported 中 → 申 failure turned out to be
-the unpainted raster edge below, not the pen, and the app tests solidly at the
-sizes people actually write at.
+At 12 pt (14 pt before 2026-10-24) that cliff only comes into reach for small
+writing: a character as tall as a third of the 370 pt canvas is 9.8 % pen (it was
+12.6 %, where a hand-drawn 中 scored 中 55 % / 申 33 %), and at a quarter of the
+canvas it is 13 % (the models read 呻/申). Half a canvas or more is ≤ 6.5 % and
+solid. So the raster is drawn at the user's pen width as-is — no adjustment. A
+`RasterPen` cap at 5 % of the ink was implemented and then removed again: the
+reported 中 → 申 failure turned out to be the unpainted raster edge below, not the
+pen, and the app tests solidly at the sizes people actually write at.
+
+Measured with the built-in `-HCCRAutoStrokeTest` (it draws a fixed 十 and reports
+the candidate row): 14 pt → 十 92 %, 12 pt → 十 83 %. Same answer, a little less
+certainty, which is expected — the test glyph is now thinner than the pen the
+training corpus centres on. If the thinner pen ever costs real accuracy on the
+phone, this is the number to check first, and `RecognitionModel.strokeWidth` is
+the one-line revert.
 
 `RasterCanvas.pixelSize(for:)` handles the other half of the rasterization: the
 canvas is **rounded up to whole pixels** before rendering. The layout hands the
@@ -511,7 +516,7 @@ Thiều Chửu, CC-CEDICT.
   tapping the box's animation square still drives the stroke animation, and
   tapping anywhere else in the box toggles the list.
 
-### 3.10 Settings screen (lookup history + default character mode)
+### 3.10 Settings screen (lookup history + diagnostics)
 
 The header's gear button (`ContentView.settingsButton`, in the corner the
 latency chip used to occupy) presents `SettingsView` as a sheet: a Form in a
@@ -519,13 +524,10 @@ NavigationStack, sectioned so more settings can be appended later without
 reshuffling the screen. History is **last** — it grows with every lookup and
 would push the fixed-size settings down the screen if it sat on top.
 
-* **Character** — the default Simplified/Traditional mode, stored under
-  `RecognitionModel.defaultScriptDefaultsKey` and read by
-  `RecognitionModel.init` at launch. Changing it applies immediately through
-  `applyDefaultScript`, which obeys the same lock as the on-screen picker
-  (`canToggleMode`): with text in the box the mode is pinned to the input's
-  script and is not moved. Typing/pasting auto-detection keeps its existing
-  rules — the default only decides the mode while the box is empty.
+There is no "default character mode" row anymore: one model reads both scripts
+and each lookup's script is derived from its text (3.5.1), so there is nothing
+left to configure.
+
 * **Diagnostics** — the per-stage latency the header chip used to show
   (`latencyMs` / preprocess / NCNN), moved here so removing the chip loses no
   numbers.
@@ -536,23 +538,149 @@ would push the fixed-size settings down the screen if it sat on top.
   UserDefaults (`lookupHistory.v1`) — 50 short entries are a few KB, so there
   is nothing to gain from SQLite; corrupt data decodes to an empty history.
   Re-looking up the same text in the same script moves the existing entry to
-  the front instead of stacking a duplicate. Tapping a row restores the text
-  and script, dismisses the sheet and re-runs the lookup; a Clear row empties
+  the front instead of stacking a duplicate. Tapping a row restores the text,
+  re-applies the recorded script as the sticky fallback
+  (`RecognitionModel.restoreScript`, so script-neutral text re-looks-up the
+  same way), dismisses the sheet and re-runs the lookup; a Clear row empties
   the store.
-* **Character** — the default Simplified/Traditional mode, stored under
-  `RecognitionModel.defaultScriptDefaultsKey` and read by
-  `RecognitionModel.init` at launch. Changing it applies immediately through
-  `applyDefaultScript`, which obeys the same lock as the on-screen picker
-  (`canToggleMode`): with text in the box the mode is pinned to the input's
-  script and is not moved. Typing/pasting auto-detection keeps its existing
-  rules — the default only decides the mode while the box is empty.
-* **Diagnostics** — the per-stage latency the header chip used to show
-  (`latencyMs` / preprocess / NCNN), moved here so removing the chip loses no
-  numbers.
 
 The store is pure Foundation (no UI types) and host-tested by
 `scripts/lookup_history_test.sh`, which compiles `Segmenter.swift`,
 `ScriptDetector.swift` and `LookupHistory.swift` unchanged.
+
+### 3.11 Character structure: radical, strokes and parts (character_data.db)
+
+Each character box on the results screen carries one compact line of structure
+above its readings — the radical **as that character writes it** (讠 for 说, 女
+for 好, 马 for 骑) with pinyin and Hán-Việt and the character's stroke count:
+
+```
+Radical  子  zǐ · tử · 8 strokes
+```
+
+The parts are only in the stroke-order sheet: with the readings, the
+definition and the frequent-word list already in the box, a row of part chips
+made it busy. The sheet repeats the radical larger, adds the parts with their
+own readings under it, and — when the entries agree on one other-script
+spelling — lets that glyph be tapped to animate *that* spelling instead
+(学 ⇄ 學). The structure section follows the glyph being drawn (the
+alternate's row is read on demand, since the lookup session only carries the
+character that was looked up). The sheet opens at the large detent when there
+is structure to show, and still drags down to medium.
+
+The sheet **presents immediately**: the web view is not mounted until 300 ms
+after the sheet is on screen, and `AnimationPlaceholder` — a spinner in the same
+orange square — stays *over* the square until hanzi-writer reports that it has
+the character's stroke data (`HWOptions.onLoadCharDataSuccess` →
+`animationReady`), then fades out. Before this, creating the first `WKWebView` in
+a process (WebKit's content process plus parsing `hanzi-writer.js`) blocked the
+presentation by a second or more on an iPhone 13 Pro Max, and the freshly
+created web view sat blank for a few seconds more, which read as an empty orange
+box. The same gate covers switching to the other-script glyph, which needs a
+fresh writer. (A static glyph stood in for the spinner at first; handing over
+from a finished-looking character to the stroke animation read as a jump.)
+
+The animation's guide strokes need **appearance-aware colors**: `systemGray5`
+resolves to `#2C2C2E` in dark mode, i.e. it disappears into the square's
+`tertiarySystemBackground` fill, so the strokes are drawn from an explicit hex
+per scheme (`#E5E5EA` light, `#4A4A4E` dark). JavaScript draws them from a plain
+string, so they cannot be dynamic colors.
+
+**No positional information is stored or shown.** The part list says *which*
+pieces a character has, never where they sit: 好 is 女 + 子, not "女 on the
+left". The IDS operator glyphs (⿰ ⿱ ⿴ …) exist only inside the generator and
+are thrown away before the database is written.
+
+`character_data.db` is **committed** to this repo (like `dictionary.db` and
+`stroke_data.db`): a fresh clone builds with no Python and no network, and the
+box never blocks on a database at display time. Regenerate it when a source
+changes:
+
+```bash
+scripts/fetch_character_data.sh            # no-op while the db is present
+scripts/fetch_character_data.sh --update   # re-download + rebuild
+```
+
+* Generator: `scripts/gen_character_db.py <IDS.TXT> <Unihan.zip>
+  <dictionary.db> <charset.json> <out.db>`. Regeneration writes
+  `character_data.db.tmp` and renames it into place.
+* Sources, both cached in the gitignored `third_party/`:
+  * **IDS.TXT** — BabelStone, *Ideographic Description Sequences (IDS) for CJK
+    Unified Ideographs*, <https://babelstone.co.uk/CJK/IDS.TXT> (Unicode 16.0,
+    97,680 ideographs). Its own header grants **personal and commercial use
+    with no attribution required**, and waives copyright on the presentation
+    format — this is what makes it usable here at all (CHISE/cjkvi IDS data is
+    GPL and Make Me a Hanzi's dictionary is LGPL).
+  * **Unihan.zip** — Unicode Han Database, pinned to **18.0.0**
+    (`.../Public/18.0.0/ucd/Unihan.zip`); read straight out of the archive for
+    `kRSUnicode` (radical + additional strokes), `kTotalStrokes` and
+    `kMandarin`. Under the **Unicode License v3**: commercial use allowed, the
+    copyright notice must ship with the documentation.
+  * `dictionary.db` supplies every **Hán-Việt** reading, matched to the pinyin
+    of the CVDICT row (相 xiāng → tương; 女 → nữ). `charset.json` widens the
+    scope to the recognition model's characters.
+* Scope: CVDICT's single-character headwords ∪ the model charset (14,701
+  characters, 14,665 with data, 1.1 MB). Components whose codepoints the
+  system font cannot draw (Extension B and later — 𥫗, 𤣩, 𧾷 …) are
+  normalized to the familiar character where the mapping is unambiguous
+  (`COMPONENT_FORMS`: 𥫗→竹, 𤣩→玉, 𧾷→足, 𠆢→人, 𧘇→衣, 𰃮→龸) and otherwise
+  dropped, in which case the row is marked `incomplete` and the UI appends
+  `…` — a partial list never reads as a complete one (學 shows `子 …`, never
+  "學 = 子"). 915 of 14,665 rows are incomplete, 70 are atomic (一, 女).
+* Parts are **unit-aware**: an operand that is already a standalone character
+  stays whole (想 = 相 + 心), and only compound operands are expanded
+  (赢's ⿲月贝凡 becomes 月 + 贝 + 凡), so a part is never a raw IDS fragment.
+  Implementation: `parse_radical_stroke`, `operands`, `expand` and
+  `parts_of` in `scripts/gen_character_db.py`.
+* Readings: pinyin from `kMandarin` (lowercase; CVDICT's first row can be a
+  proper noun — 相 is `Xiāng` there), Hán-Việt from the CVDICT row whose
+  pinyin matches, falling back to the character's first row. Hán-Việt cells
+  with alternatives (`tử, tý`) keep the first, since a chip has no room.
+* The radical never crosses scripts (`resolve_radical`), in three steps:
+  1. a character written in its radical's abbreviated/simplified form names
+     *itself* — Unihan flags those with an apostrophe in `kRSUnicode`
+     (马 `187'.0`, 贝 `154'.0`, 门 `169'.0`, 讠 `149'.0`, 丬 `90.0/90'.0`) —
+     and so does a canonical radical character (女 `38.0`, 刀 `18.0`);
+  2. otherwise the radical is taken from the character's own parts, where it
+     carries its positional form (讠 for 说, 马 for 骑, 女 for 好);
+  3. only a radical buried inside a compound part falls back to the Kangxi
+     table — which is why 刁 (`18.0`, no apostrophe: it merely has 刀's stroke
+     count) shows 刀 rather than passing itself off as the radical. Radical 47
+     is listed as 川, its common form, instead of the archaic 巛.
+* Schema — one row per character, only what the UI shows:
+
+  ```sql
+  CREATE TABLE characters (
+      char            TEXT PRIMARY KEY,
+      radical         INTEGER NOT NULL,  -- Kangxi number 1-214 (0 = unknown)
+      radical_char    TEXT NOT NULL,     -- as written: 讠 for 说
+      radical_pinyin  TEXT NOT NULL,
+      radical_hanviet TEXT NOT NULL,
+      extra_strokes   INTEGER NOT NULL,
+      total_strokes   INTEGER NOT NULL,
+      components      TEXT NOT NULL,     -- 女␞nǚ␞nữ␟子␞zǐ␞tử
+      atomic          INTEGER NOT NULL,
+      incomplete      INTEGER NOT NULL
+  );
+  ```
+
+  `components` items are joined by `U+001F` and pack glyph `U+001E` pinyin
+  `U+001E` Hán-Việt; `CharacterDataStore.parts(from:)` splits them keeping
+  the empty readings.
+* `hanviet/CharacterData/*.db` sits inside the synchronized root group, so
+  Xcode bundles it like the other databases (verify:
+  `ls "$BUILT_PRODUCTS_DIR/hanviet.app" | grep character_data`).
+* Queries are read-only, one throwaway connection per call, always off the
+  main actor: `LookupSession.build` resolves each character's `structure`
+  alongside its entries and word list (`CharacterDataStore` is a stateless
+  Sendable value type). A missing database degrades to no structure line.
+* Verified by `scripts/character_data_test.sh`: the database's shape and
+  contents (no `？`, no IDS operator and no multi-glyph part can leak into a
+  cell, the atomic/incomplete counts, and 好 = 女 nǚ nữ + 子 zǐ tử) plus
+  `tests/character_data_test.swift`, which compiles `CharacterDataStore.swift`
+  unchanged and pins 好 / 想 / 说 / 学 / 學 / 一 and the incomplete marker.
+  `scripts/segmenter_test.sh` additionally asserts the session-level wiring
+  (好's character box carries radical 女 nữ and parts 女子).
 
 ## 4. Optional CMake equivalent
 
@@ -583,23 +711,32 @@ CMake step is required to build or run hanviet.
 ## 5. Validation
 
 ```bash
-scripts/native_smoke.sh           # Layer 3 + both real models end-to-end (host)
+scripts/native_smoke.sh           # Layer 3 + the real model end-to-end (host)
 scripts/stroke_collector_test.sh  # stroke separation + raster pen rule (host)
 scripts/segmenter_test.sh         # segmentation + pinyin + CVDICT queries (host)
 scripts/script_detector_test.sh   # simplified/traditional input detector (host)
 scripts/lookup_history_test.sh    # lookup history store behind settings (host)
 scripts/stroke_data_test.sh       # bundled stroke database contents (host)
+scripts/character_data_test.sh    # bundled radical/part database + store (host)
 ```
+
+`scripts/character_data_test.sh` checks `hanviet/CharacterData/character_data.db`
+(section 3.11): the schema, the row count, that no component cell can hold a
+`？`, an IDS operator or a multi-glyph part, the atomic/incomplete counts, and
+that 好 decodes as 女 nǚ nữ + 子 zǐ tử; then it compiles
+`CharacterDataStore.swift` unchanged with `tests/character_data_test.swift` and
+pins 好 / 想 / 说 / 学 / 學 / 一, the readings on radical and parts, and the
+incomplete marker that drives the UI's ellipsis.
 
 `scripts/script_detector_test.sh` compiles the production `Segmenter.swift`
 and `ScriptDetector.swift` unchanged and pins the classifier the app runs on
-every text-box edit: 学习 → simplified, 學習 → traditional, 学發 → mixed,
-`abc学习`/`123`/emoji → non-Chinese, 你好/中 → ambiguous (valid in both),
-punctuation/whitespace ignored, and the four simplified-charset characters
-that read as traditional (乾 俱 著 藉). It also pins the two rules
-`RecognitionModel` derives from it — `locksMode` (only `.empty` leaves the
-Simplified/Traditional switch unlocked) and `isLookupable` (only `.empty` and
-`.invalid` disable Look up).
+every text-box edit: 学习 → simplified, 學習 → traditional, 学發 → mixed
+(valid — one model reads both), `abc学习`/`123`/emoji → non-Chinese,
+你好/中 → ambiguous (valid in both), punctuation/whitespace ignored, and the
+four simplified-charset characters that read as traditional (乾 俱 著 藉). It
+also pins the rules `RecognitionModel` derives from it — `isLookupable` (only
+`.empty` and `.invalid` disable Look up) and `derivedScript` (decisive text
+wins; neutral/mixed/empty keeps the sticky fallback).
 
 `scripts/lookup_history_test.sh` compiles the production `Segmenter.swift`,
 `ScriptDetector.swift` and `LookupHistory.swift` unchanged and pins the
@@ -620,10 +757,12 @@ the precomputed Hán-Việt readings
 syllable-count refusal), the frequent-word lists (`phrases(for:)` order
 and limit, every listed word resolving, the same list riding on
 `WordCharacter.phrases`) and the other-script layout rule
-(`AlternateForms`: in simplified mode 发's 發/髮 → per reading row and 学习's
-學習 → the header's corner; in traditional mode 學習 → 学习 at the corner,
+(`AlternateForms`: in a simplified box 发's 發/髮 → per reading row and 学习's
+學習 → the header's corner; in a traditional box 學習 → 学习 at the corner,
 with a form the header already shows shown nowhere — against synthetic
-entries and against real ones). Segmentation is the hybrid design:
+entries and against real ones), plus the per-box script derivation (学發 → two
+cards carrying `.simplified` and `.traditional`, neutral 中 falling back to
+the session target). Segmentation is the hybrid design:
 NLTokenizer (zh-Hans/zh-Hant per the target script) proposes boundaries,
 forward maximum matching against the CVDICT key set repairs them, so every
 card maps to a real entry.

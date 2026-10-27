@@ -3,20 +3,18 @@
 //  hanviet
 //
 //  Which script a piece of text is written in — simplified, traditional, both
-//  (ambiguous, e.g. 你好) or neither (a mixture like 学發, or a non-Chinese
-//  token like "abc"/"123"/an emoji).
+//  (mixed, e.g. 學發), or neither (a non-Chinese token like "abc"/"123"/an
+//  emoji). Text spelled identically in both scripts (你好) is `ambiguous`.
 //
-//  The app ships one recognition model per script (see RecognitionModel), and
-//  the input box is freely editable, so the typed/pasted text is classified to
-//  decide which script it is. `RecognitionModel.textFieldDidChange(_:)` runs
-//  this on every edit that the user makes *to the text box* — typing, pasting,
-//  clearing — and locks the Simplified/Traditional switch to what it finds;
-//  an empty box (`.empty`) is the only state in which the switch may be moved
-//  by hand. A recognized character does NOT go through it: that edit is an
-//  output of the model, so letting it move the switch could only fight the
-//  user. `isLookupable` gates the Look up button (`.empty` and `.invalid`
-//  cannot be looked up) and `form(of:in:)` is used by `LookupSession` as a
-//  display fallback.
+//  The app ships ONE recognition model that reads both scripts (see
+//  RecognitionModel), so there is no script switch to drive anymore: the text
+//  itself decides how a lookup is rendered. `RecognitionModel.lookup()` derives
+//  the session's target script from the input with `derivedScript(for:fallback:)`
+//  (decisive script wins; neutral/mixed/empty falls back to the last decisive
+//  one), and `LookupSession` reuses the same rule per word card, so each box on
+//  the results screen carries its own script. `isLookupable` gates the Look up
+//  button (`.empty` and `.invalid` cannot be looked up) and `form(of:in:)` is
+//  used as a display fallback.
 //
 //  Classification is per character, with Foundation's `CFStringTransform`
 //  ("Traditional-Simplified" / "Simplified-Traditional") telling the three
@@ -28,7 +26,9 @@
 //      both passes.
 //  Whitespace and punctuation are ignored (the Segmenter drops them too); any
 //  other non-Han token — latin, digits, symbols, emoji — makes the input
-//  invalid.
+//  invalid. Mixing scripts in one input is fine: with one model reading both,
+//  drawing 学 then 發 is a normal flow, and the results screen labels each box
+//  with its own script.
 //
 //  Pure Foundation — no UI types, host-compilable, exercised by
 //  scripts/script_detector_test.sh.
@@ -67,14 +67,11 @@ nonisolated enum ChineseScript: String, CaseIterable, Sendable, Identifiable, Co
 nonisolated enum InputScriptProblem: Equatable, Sendable {
     /// A token that is not a Han character — a latin letter, digit, emoji…
     case nonChinese
-    /// Both scripts appear inside one input (学發).
-    case mixed
 
     /// One-line explanation for the input box's hint.
     var message: String {
         switch self {
         case .nonChinese: return "Only Chinese characters can be looked up"
-        case .mixed: return "Input mixes simplified and traditional characters"
         }
     }
 }
@@ -88,13 +85,16 @@ nonisolated enum InputScript: Equatable, Sendable {
     /// Every Han character is traditional (at least one is traditional-only).
     case traditional
     /// Only characters that are spelled the same in both scripts (你好, 中):
-    /// valid whichever mode is selected.
+    /// valid, but they don't say which script the input is in.
     case ambiguous
-    /// Mixed scripts, or a non-Chinese token — the Look up button stays off.
+    /// Both scripts appear in the input (學發). Valid — one model reads both —
+    /// but, like `.ambiguous`, it names no single script.
+    case mixed
+    /// A non-Chinese token — the Look up button stays off.
     case invalid(InputScriptProblem)
 
     /// The script this text is decisively written in, or nil when the input is
-    /// ambiguous, empty or invalid.
+    /// ambiguous, mixed, empty or invalid.
     var script: ChineseScript? {
         switch self {
         case .simplified: return .simplified
@@ -109,18 +109,9 @@ nonisolated enum InputScript: Equatable, Sendable {
         return false
     }
 
-    /// True when the input is worth looking up: not empty and not invalid. The
-    /// selected mode does not enter into it — the mode is locked to the input's
-    /// script, so a valid input is always in the active mode.
+    /// True when the input is worth looking up: not empty and not invalid.
     var isLookupable: Bool {
         self != .empty && !isInvalid
-    }
-
-    /// True when the input locks the Simplified/Traditional switch. Any
-    /// non-empty input does: its script has been detected, and the mode is
-    /// pinned to it so the two scripts can never be mixed.
-    var locksMode: Bool {
-        self != .empty
     }
 
     /// The validation problem behind an `.invalid` input, if any.
@@ -173,10 +164,23 @@ nonisolated enum ScriptDetector {
             }
         }
 
-        if sawSimplifiedOnly && sawTraditionalOnly { return .invalid(.mixed) }
+        if !sawHan { return .empty }
+        // Mixed is not an error: one model reads both scripts, so drawing 学
+        // then 發 (or pasting a cross-script quote) is a normal input.
+        if sawSimplifiedOnly && sawTraditionalOnly { return .mixed }
         if sawTraditionalOnly { return .traditional }
         if sawSimplifiedOnly { return .simplified }
-        return sawHan ? .ambiguous : .empty
+        return .ambiguous
+    }
+
+    /// The script to segment and render `text` in: the script the text is
+    /// decisively written in, or `fallback` when it names none (neutral 你好,
+    /// mixed 學發, or empty). The single place the session-level default is
+    /// applied — `RecognitionModel.lookup()` keeps the fallback sticky (last
+    /// decisive script) so an ambiguous input doesn't flip the results screen
+    /// back to simplified between lookups.
+    static func derivedScript(for text: String, fallback: ChineseScript) -> ChineseScript {
+        classify(text).script ?? fallback
     }
 
     /// Classifies one Han character against the two scripts.

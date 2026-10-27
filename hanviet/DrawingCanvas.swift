@@ -79,7 +79,10 @@ enum CanvasRenderer {
 
 struct DrawingCanvas: View {
     @Binding var collector: StrokeCollector
-    var strokeWidth: CGFloat = 18
+    /// Defaults to the same constant the rasterizer uses, so a call site that
+    /// forgets to pass one cannot make the on-screen stroke differ from the ink
+    /// the model is fed.
+    var strokeWidth: CGFloat = RecognitionModel.strokeWidth
     /// Invoked ~200 ms after the finger lifts (debounced) — start inference here.
     var onSettled: () -> Void = {}
     /// True while the text box owns the keyboard. Touches are then swallowed by

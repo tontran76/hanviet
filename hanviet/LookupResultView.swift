@@ -15,22 +15,42 @@
 //    * Below: everything as identical "meanings boxes" — a header line
 //      with the looked-up text, then one row per reading: the pinyin, the
 //      Hán-Việt reading and the definition. The other script's spellings are
-//      laid out by `AlternateForms`, relative to the session's target: in
-//      simplified mode the traditional forms are the alternates (学习 →
-//      學習) and in traditional mode the simplified ones are (學習 → 学习).
-//      The single form the entries agree on rides the header's trailing
+//      laid out by `AlternateForms`, relative to the box's own script: a
+//      simplified box shows the traditional forms as alternates (学习 →
+//      學習), a traditional box the simplified ones (學習 → 学习). The
+//      single form the entries agree on rides the header's trailing
 //      corner and never repeats itself on a row, while forms that differ per
 //      reading (发 → 發 in its fa1 row, 髮 in its fa4 row) stay on those
-//      rows, pushed to the box's trailing edge. First the selected word's own
+//      rows, pushed to the box's trailing edge. A 简/繁 pill next to the
+//      header names the box's script whenever its text is decisive for one,
+//      and each card in the top row carries the same pill — which is what
+//      makes a mixed input (学發) legible: every card and box labels itself.
+//      First the selected word's own
 //      entries, then (under a "Characters" header) one box per character of
 //      the word. A one-character word *is* its own character box, so for
 //      those the meanings list and the header are skipped entirely.
 //    * Single Han character boxes replace the header's text with one
 //      tappable square glyph (the character drawn statically, no web view).
-//      Tapping it presents a single large stroke-order popup — a bottom
-//      sheet (`StrokeAnimationPopup`, hanziwriter-swift) that loops the
+//      Under it sits the character's radical — as this character writes it
+//      (讠 for 说), with pinyin and Hán-Việt readings and the stroke count
+//      (`StructureSummary`, fed by CharacterDataStore). The parts are left to
+//      the stroke-order sheet: with the readings, the definition and the
+//      frequent-word list already in the box, a row of part chips made it
+//      busy. No positional information is shown anywhere: 好 is 女 + 子, never
+//      "女 on the left". The radical line stays outside the tap-to-expand
+//      area, so expanding the frequent words cannot be triggered by tapping
+//      it.
+//      Tapping the glyph presents a single large stroke-order popup — a
+//      bottom sheet (`StrokeAnimationPopup`, hanziwriter-swift) that loops the
 //      animation for that character until it is dismissed (drag down or
-//      Close). Exactly one glyph per header: one character can map to 2–5
+//      Close), repeats the structure there (radical *and* parts, with room to
+//      breathe) and lets the sheet's other-script glyph be tapped to animate
+//      that spelling instead (学 ⇄ 學). The sheet appears at once and shows a
+//      spinner in the square for a beat while the web view is created: mounting
+//      a WKWebView (WebKit's content process plus hanzi-writer.js) used to
+//      stall the presentation by a second or more on the first open. Exactly
+//      one
+//      glyph per header: one character can map to 2–5
 //      forms in the other script (790 of 10,995 in CVDICT), so a second
 //      "alternate" box could only ever show one arbitrary variant — the
 //      header's corner or the reading rows carry them instead, by the rule
@@ -98,8 +118,9 @@ struct LookupResultView: View {
                 character: character.text,
                 alternate: AlternateForms(character.entries,
                                           shownAs: character.text,
-                                          target: session.target).shared,
-                target: session.target)
+                                          target: character.script).shared,
+                script: character.script,
+                structure: character.structure)
         }
     }
 
@@ -154,6 +175,9 @@ struct LookupResultView: View {
             Text(word.text)
                 .font(.system(size: 26, weight: .semibold))
                 .lineLimit(1)
+            // 简/繁 — which script this card reads in. Only for text that is
+            // decisive for a script: neutral cards (你好) claim nothing.
+            ScriptPill(script: word.script, text: word.text)
             Text(cardBadge(word))
                 .font(.caption2)
                 .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
@@ -193,7 +217,7 @@ struct LookupResultView: View {
                         } else {
                             HanBox(text: word.text,
                                    entries: word.entries,
-                                   target: session.target)
+                                   script: word.script)
                         }
 
                         if !word.characters.isEmpty {
@@ -203,8 +227,7 @@ struct LookupResultView: View {
                         }
                     }
 
-                    CharacterBoxList(characters: word.characters,
-                                     target: session.target) {
+                    CharacterBoxList(characters: word.characters) {
                         animatedCharacter = $0
                     }
                 } else {
@@ -239,9 +262,6 @@ struct LookupResultView: View {
 /// itself owns no animation state.
 private struct CharacterBoxList: View {
     let characters: [WordCharacter]
-    /// The script the session is working in — decides which spelling each box
-    /// treats as the headword and which as the alternate.
-    let target: ChineseScript
     /// Called with the tapped character, so `LookupResultView` can present
     /// the one stroke-animation popup for it.
     let onAnimate: (WordCharacter) -> Void
@@ -252,7 +272,11 @@ private struct CharacterBoxList: View {
                 text: character.text,
                 entries: character.entries,
                 phrases: character.phrases,
-                target: target,
+                // Each box names its own script — a mixed input's character
+                // boxes can legitimately disagree (学發: one simplified box,
+                // one traditional).
+                script: character.script,
+                structure: character.structure,
                 characterID: character.id,
                 onAnimate: { onAnimate(character) })
         }
@@ -278,7 +302,9 @@ private struct CharacterBoxList: View {
 /// dictionary words: the top few stay visible and tapping the box anywhere
 /// but the glyph (which keeps its own tap) expands the full list and
 /// collapses it again. The words arrive resolved on `WordCharacter`, so
-/// toggling is pure view state.
+/// toggling is pure view state. Between the glyph and the readings sits the
+/// radical line — information, not a control, so it stays outside that tap
+/// target; the parts it is made of are one tap away, in the stroke-order sheet.
 private struct HanBox: View {
     /// The looked-up text: the header line's content, and what the header
     /// glyph draws.
@@ -287,10 +313,15 @@ private struct HanBox: View {
     /// The character's most frequent dictionary words, most frequent first
     /// (see `WordCharacter.phrases`); empty for word-level boxes.
     var phrases: [PhraseWord] = []
-    /// The script the session is working in — decides which spelling the box
+    /// The script this box renders in — decides which spelling the box
     /// treats as the headword and which as the alternate (see
-    /// `AlternateForms`).
-    let target: ChineseScript
+    /// `AlternateForms`), and what the header's 简/繁 pill says.
+    let script: ChineseScript
+
+    /// The character's radical, stroke counts and parts (see
+    /// `CharacterDataStore`); nil for word-level boxes, and for a character
+    /// the database does not cover.
+    var structure: CharacterStructure?
 
     /// How many words the collapsed list shows — enough to be useful at a
     /// glance, short enough to keep the box compact.
@@ -323,9 +354,15 @@ private struct HanBox: View {
         // The entries' spellings in the other script, resolved once: the
         // header's trailing corner shows the one form they agree on, and the
         // reading rows take over when they disagree (see `AlternateForms`).
-        let forms = AlternateForms(entries, shownAs: text, target: target)
+        let forms = AlternateForms(entries, shownAs: text, target: script)
         VStack(alignment: .leading, spacing: 8) {
             header(sharing: forms.shared)
+            // Radical only here: the part list, the readings, the definition
+            // and the frequent words together made the box busy — the parts
+            // stay one tap away, in the stroke-order sheet.
+            if animatableCharacter != nil, let structure {
+                StructureSummary(structure: structure, showsParts: false)
+            }
             // Everything below the header toggles the word list. The header
             // is deliberately excluded: for a single Han character it is the
             // tappable glyph, which owns its own tap, so the two gestures
@@ -334,7 +371,7 @@ private struct HanBox: View {
                 ReadingRows(entries: entries,
                             shownAs: text,
                             showsAlternate: forms.isPerReading,
-                            target: target)
+                            script: script)
                 if !phrases.isEmpty {
                     phraseList
                 }
@@ -352,18 +389,21 @@ private struct HanBox: View {
     }
 
     /// Header-glyph header for single Han characters (see the type comment)
-    /// — the plain text header everywhere else. Either way the line ends at
-    /// the box's trailing corner with the box's one shared spelling in the
-    /// other script, when its entries have one.
+    /// — the plain text header everywhere else. Either way the line starts
+    /// with the headword plus its 简/繁 script pill and ends at the box's
+    /// trailing corner with the box's one shared spelling in the other
+    /// script, when its entries have one.
     @ViewBuilder private func header(sharing alternate: String?) -> some View {
         if let character = animatableCharacter, characterID != nil {
             headerLine(alignment: .center, sharing: alternate) {
                 headerGlyph(character)
+                ScriptPill(script: script, text: text)
             }
         } else {
             headerLine(sharing: alternate) {
                 Text(text)
                     .font(.title.weight(.semibold))
+                ScriptPill(script: script, text: text)
             }
         }
     }
@@ -394,7 +434,7 @@ private struct HanBox: View {
 
     /// What the box calls the other script, for accessibility labels.
     private var alternateName: String {
-        target == .traditional ? "Simplified" : "Traditional"
+        script == .traditional ? "Simplified" : "Traditional"
     }
 
     /// The header's tappable square glyph for a single Han character: the
@@ -456,7 +496,7 @@ private struct HanBox: View {
     /// the box around it follows — the word's own entries decide where its
     /// other-script spelling goes.
     private func phraseRow(_ phrase: PhraseWord) -> some View {
-        let forms = AlternateForms(phrase.entries, shownAs: phrase.text, target: target)
+        let forms = AlternateForms(phrase.entries, shownAs: phrase.text, target: script)
         return VStack(alignment: .leading, spacing: 4) {
             headerLine(sharing: forms.shared) {
                 Text(phrase.text)
@@ -465,7 +505,7 @@ private struct HanBox: View {
             ReadingRows(entries: phrase.entries,
                         shownAs: phrase.text,
                         showsAlternate: forms.isPerReading,
-                        target: target)
+                        script: script)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -493,19 +533,19 @@ private struct ReadingRows: View {
     /// trailing edge. When they agree, the box shows that one form in its
     /// header instead and the rows leave it out.
     var showsAlternate = false
-    /// The script the session is working in — the row's extra headword is the
-    /// entry's spelling in the *other* script.
-    var target: ChineseScript = .simplified
+    /// The script this row's box is rendered in — the row's extra headword is
+    /// the entry's spelling in the *other* script.
+    var script: ChineseScript = .simplified
 
-    /// This entry's spelling in the other script (traditional in simplified
-    /// mode, simplified in traditional mode).
+    /// This entry's spelling in the other script (traditional in a simplified
+    /// box, simplified in a traditional one).
     private func alternate(for entry: DictEntry) -> String {
-        target == .traditional ? entry.simplified : entry.traditional
+        script == .traditional ? entry.simplified : entry.traditional
     }
 
     /// What the row calls the other script, for accessibility labels.
     private var alternateName: String {
-        target == .traditional ? "Simplified" : "Traditional"
+        script == .traditional ? "Simplified" : "Traditional"
     }
 
     var body: some View {
@@ -559,6 +599,246 @@ private struct ReadingRows: View {
     }
 }
 
+/// The radical line — plus, in the stroke-order sheet, the character's part
+/// chips — shared by both surfaces: same data, same wording, scaled by the
+/// caller. It reads like a dictionary entry: the radical as *this* character
+/// writes it (讠 for 说, 女 for 好) with its pinyin and Hán-Việt readings and
+/// the character's stroke count, then (sheet only) the parts as chips, each
+/// carrying its own readings. There is no positional information anywhere: the
+/// list says which pieces a character is made of, never where they sit — 好 is
+/// 女 + 子, not "女 on the left".
+private struct StructureSummary: View {
+    let structure: CharacterStructure
+    /// Whether the part chips are shown. The character box asks for the
+    /// radical only: it already carries the readings, the definition and the
+    /// frequent-word list, and a row of part chips on top made it busy. The
+    /// stroke-order sheet has the room and shows both.
+    var showsParts = true
+    /// Glyph size of the radical / of one part chip, and the caption size both
+    /// rows use (the sheet scales all three up).
+    var radicalSize: CGFloat = 22
+    var partSize: CGFloat = 20
+    var captionSize: CGFloat = 12
+    var spacing: CGFloat = 6
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            if !structure.radical.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    caption("Radical")
+                    Text(structure.radical)
+                        .font(.system(size: radicalSize, weight: .medium))
+                    if let readings = Self.readings(structure.radicalPinyin,
+                                                    structure.radicalHanviet) {
+                        Text(readings)
+                            .font(.system(size: captionSize + 1))
+                            .foregroundStyle(.secondary)
+                    }
+                    if let strokes = structure.strokeLabel {
+                        Text("· \(strokes)")
+                            .font(.system(size: captionSize))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Self.radicalLabel(structure))
+            }
+
+            if showsParts {
+                if !structure.parts.isEmpty {
+                    HStack(alignment: .top, spacing: 6) {
+                        caption("Parts")
+                        // A wrapping layout, sized to the width it is offered —
+                        // see PartFlow's note on why it must report that width
+                        // rather than its content's ideal width.
+                        PartFlow(spacing: spacing) {
+                            ForEach(structure.parts) { part in
+                                PartChip(part: part,
+                                         glyphSize: partSize,
+                                         captionSize: captionSize)
+                            }
+                            if structure.isIncomplete {
+                                // Something could not be shown (a component the
+                                // system font has no glyph for): say so instead
+                                // of letting a partial list read as the whole
+                                // answer.
+                                Text("…")
+                                    .font(.system(size: partSize, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 4)
+                                    .accessibilityLabel("Further parts not shown")
+                            }
+                        }
+                    }
+                } else if structure.isAtomic {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        caption("Parts")
+                        Text("Single-unit character")
+                            .font(.system(size: captionSize + 1))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+        // Fill the width the box/sheet offers: without this the stack shrinks
+        // to its ideal width and the part chips get only their own width to
+        // wrap in (one per row).
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: captionSize, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: captionSize * 4.4, alignment: .leading)
+    }
+
+    /// "nǚ · nữ", dropping whichever half the sources do not have.
+    static func readings(_ pinyin: String, _ hanviet: String) -> String? {
+        let values = [pinyin, hanviet].filter { !$0.isEmpty }
+        return values.isEmpty ? nil : values.joined(separator: " · ")
+    }
+
+    /// What VoiceOver reads for the radical row.
+    private static func radicalLabel(_ structure: CharacterStructure) -> String {
+        var parts = ["Radical", structure.radical]
+        if let readings = readings(structure.radicalPinyin, structure.radicalHanviet) {
+            parts.append(readings)
+        }
+        if let strokes = structure.strokeLabel {
+            parts.append(strokes)
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
+private extension CharacterStructure {
+    /// "6 strokes" (nil when the sources have no stroke count).
+    var strokeLabel: String? {
+        totalStrokes > 0 ? "\(totalStrokes) strokes" : nil
+    }
+}
+
+/// One part of a character: the glyph over its readings. Sized by the caller
+/// (small in a box, large in the sheet); a part with no readings — 龸 in 学 —
+/// simply shows the glyph, the way a component without a known sound should.
+private struct PartChip: View {
+    let part: CharacterPart
+    var glyphSize: CGFloat = 15
+    var captionSize: CGFloat = 11
+
+    var body: some View {
+        VStack(spacing: 1) {
+            Text(part.glyph)
+                .font(.system(size: glyphSize, weight: .medium))
+            if let readings = StructureSummary.readings(part.pinyin, part.hanviet) {
+                Text(readings)
+                    .font(.system(size: max(9, captionSize - 1)))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            } else {
+                // Keep every chip the same height whether or not its part has
+                // a reading (龸 in 学 has none), so a mixed row stays aligned.
+                Text(" ")
+                    .font(.system(size: max(9, captionSize - 1)))
+                    .hidden()
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .frame(minHeight: glyphSize + captionSize + 8)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color(.tertiarySystemBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color(.separator), lineWidth: 0.5)
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.label(part))
+    }
+
+    /// "女, nǚ, nữ" — the glyph first, then whichever readings exist.
+    private static func label(_ part: CharacterPart) -> String {
+        var values = [part.glyph]
+        if let readings = StructureSummary.readings(part.pinyin, part.hanviet) {
+            values.append(readings)
+        }
+        return values.joined(separator: ", ")
+    }
+}
+
+/// The part chips of one character, wrapping onto as many rows as the width
+/// allows.
+///
+/// A wrapping `Layout` has to answer `sizeThatFits` with **the width it was
+/// offered**, not with its content's ideal width: SwiftUI places a `Layout` at
+/// exactly the size it reported, so reporting the ideal width would give
+/// `placeSubviews` only that much room — and the chips, measured a hair wider
+/// than the reported sum, would then wrap one per row inside a stack. Reporting
+/// the proposal keeps sizing and placement on the same width.
+private struct PartFlow: Layout {
+    var spacing: CGFloat = 6
+
+    /// One computed arrangement: each subview's offset from the flow's origin,
+    /// plus the size the arrangement occupies.
+    private struct Arrangement {
+        var offsets: [CGPoint] = []
+        var size: CGSize = .zero
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews,
+                      cache: inout Void) -> CGSize {
+        let arrangement = arrange(width: proposal.width ?? .infinity,
+                                  subviews: subviews)
+        return CGSize(width: proposal.width ?? arrangement.size.width,
+                      height: arrangement.size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize,
+                       subviews: Subviews, cache: inout Void) {
+        let arrangement = arrange(width: bounds.width, subviews: subviews)
+        for (index, subview) in subviews.enumerated()
+        where index < arrangement.offsets.count {
+            let offset = arrangement.offsets[index]
+            subview.place(at: CGPoint(x: bounds.minX + offset.x,
+                                      y: bounds.minY + offset.y),
+                          anchor: .topLeading,
+                          proposal: ProposedViewSize(subview.sizeThatFits(.unspecified)))
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> Arrangement {
+        var result = Arrangement()
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var widest: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            // Half a point of slack: a row that fits exactly must not spill
+            // onto the next line because of sub-point rounding.
+            if x > 0, x + size.width > width + 0.5 {
+                widest = max(widest, x - spacing)
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            result.offsets.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        widest = max(widest, x - spacing)
+        result.size = CGSize(width: widest, height: y + rowHeight)
+        return result
+    }
+}
+
 /// The single stroke-order popup: a large square that animates
 /// `character`'s stroke order, presented as a bottom sheet for whichever
 /// character glyph was tapped. Exactly one ever exists (owned by
@@ -571,25 +851,78 @@ private struct StrokeAnimationPopup: View {
     /// The character's one shared spelling in the other script, when its
     /// entries have one — shown beside the title, as the box header does.
     var alternate: String?
-    /// The script the session is working in — labels the alternate correctly.
-    var target: ChineseScript = .simplified
+    /// The script the animated character is written in — labels the alternate
+    /// correctly.
+    var script: ChineseScript = .simplified
+    /// The character's radical, stroke counts and parts — shown under the
+    /// animation, at the size the sheet can afford.
+    var structure: CharacterStructure?
 
     @Environment(\.dismiss) private var dismiss
     /// Set when stroke data cannot be loaded; the popup then shows the
     /// character itself with a note instead of an empty square.
     @State private var failed = false
+    /// Whether the web view is mounted. Mounting a `WKWebView` blocks the main
+    /// thread while WebKit spawns its content process and parses
+    /// `hanzi-writer.js` — a second or two the first time in a process, which
+    /// used to delay the sheet's whole presentation. The square shows a spinner
+    /// until the sheet is on screen, then the web view is created behind it.
+    @State private var showsAnimation = false
+    /// Whether the writer is about to draw. The web view is blank between being
+    /// created and hanzi-writer parsing its data (a few seconds on a cold
+    /// WebKit), so the spinner stays *over* the square until the writer reports
+    /// that it has the glyph.
+    @State private var animationReady = false
+    /// Which of the sheet's two headwords is being animated: the one that was
+    /// tapped (false) or its spelling in the other script (true) — tapping 學
+    /// beside 学 plays 學's stroke order.
+    @State private var showingAlternate = false
+    /// Which detent the sheet is at. It opens expanded when there is a
+    /// structure section to show — the animation plus the radical and part
+    /// lines do not fit the medium detent — and stays draggable down to
+    /// medium for a plain animation-only look.
+    @State private var detent: PresentationDetent = .medium
+
+    init(character: String,
+         alternate: String? = nil,
+         script: ChineseScript = .simplified,
+         structure: CharacterStructure? = nil) {
+        self.character = character
+        self.alternate = alternate
+        self.script = script
+        self.structure = structure
+        // Start at the detent the content needs: presenting at medium and
+        // switching to large in `onAppear` made the sheet jump as it appeared.
+        _detent = State(initialValue: structure == nil ? .medium : .large)
+    }
+
+    /// The character the animation is currently drawing.
+    private var animated: String {
+        showingAlternate ? (alternate ?? character) : character
+    }
+
+    /// The structure of the character being drawn. The lookup session only
+    /// carries the character that was looked up, so the alternate's row is
+    /// read here — one indexed lookup, on the tap that asked for it.
+    private var animatedStructure: CharacterStructure? {
+        guard showingAlternate, let alternate, alternate != character else {
+            return structure
+        }
+        return Self.characterData?.structure(for: alternate)
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(character)
-                        .font(.largeTitle.weight(.semibold))
-                    if let alternate {
-                        Text(alternate)
+                    if let alternate, alternate != character {
+                        characterButton(character, isAlternate: false)
+                        characterButton(alternate, isAlternate: true)
+                    } else {
+                        // One form only (中, 好): nothing to switch to, so the
+                        // headword stays plain text rather than a dead button.
+                        Text(character)
                             .font(.largeTitle.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("\(target == .traditional ? "Simplified" : "Traditional") form \(alternate)")
                     }
                     Spacer(minLength: 8)
                     Button("Done") { dismiss() }
@@ -597,29 +930,158 @@ private struct StrokeAnimationPopup: View {
                 }
 
                 ZStack {
-                    StrokeAnimationBox(character: character,
-                                       edge: StrokeAnimationBox.popupSize,
-                                       onFailure: { failed = true })
-                    // Data-less fallback: the same glyph the header shows,
-                    // so a character outside the bundled set is still drawn.
+                    if showsAnimation {
+                        StrokeAnimationBox(
+                            character: animated,
+                            edge: StrokeAnimationBox.popupSize,
+                            onFailure: {
+                                failed = true
+                                animationReady = true
+                            },
+                            onReady: { animationReady = true })
+                            // A fresh writer per subject: `id` tears the old web
+                            // view down (which detaches it) and mounts one for
+                            // the character being drawn now.
+                            .id(animated)
+                    }
+                    // The spinner sits *above* the square: the web view is
+                    // blank until hanzi-writer has the character, so the
+                    // loading state has to cover it rather than the other way
+                    // round.
+                    if !showsAnimation || !animationReady {
+                        AnimationPlaceholder(character: animated)
+                            .transition(.opacity)
+                    }
+                    // Data-less fallback: the same glyph the sheet shows while
+                    // loading, so a character outside the bundled set is still
+                    // drawn.
                     if failed {
-                        Text(character)
+                        Text(animated)
                             .font(.system(size: 120, weight: .medium))
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .animation(.easeOut(duration: 0.18), value: animationReady)
 
                 if failed {
                     Text("Stroke data isn't available offline for this character.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+
+                // The structure lives with the animation on purpose: stroke
+                // order and "what is this character made of" are the same
+                // question, and the sheet has the room the box does not.
+                if let animatedStructure {
+                    Divider()
+                    Text("Structure")
+                        .font(.headline)
+                    StructureSummary(structure: animatedStructure,
+                                     radicalSize: 34,
+                                     partSize: 30,
+                                     captionSize: 15,
+                                     spacing: 10)
+                }
             }
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
+        .onAppear {
+            if Self.startsOnAlternateInTests { showingAlternate = true }
+        }
+        .task(id: animated) {
+            // Mount the web view only once the sheet (or the switch to the other
+            // script) has had a chance to render: WKWebView creation is heavy
+            // enough to stall the presentation transition otherwise. The
+            // placeholder stays on top until the writer reports its data
+            // (AnimationPlaceholder → animationReady).
+            showsAnimation = false
+            animationReady = false
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { showsAnimation = true }
+        }
+        .onChange(of: animated) { _, _ in
+            // A failed character must not leave its notice (or its idle glyph)
+            // on screen for the one now being drawn.
+            failed = false
+        }
+    }
+
+    /// One of the sheet's two headwords. The one being animated is primary;
+    /// the other is a button that switches the animation to it.
+    private func characterButton(_ text: String,
+                                 isAlternate: Bool) -> some View {
+        let isShowing = isAlternate == showingAlternate
+        return Button {
+            showingAlternate = isAlternate
+        } label: {
+            Text(text)
+                .font(.largeTitle.weight(.semibold))
+                .foregroundStyle(isShowing ? Color.primary : Color.secondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isAlternate
+                            ? "\(script == .traditional ? "Simplified" : "Traditional") form \(text)"
+                            : text)
+        .accessibilityHint(isShowing ? "Currently animated"
+                                     : "Plays this character's stroke order")
+        .accessibilityAddTraits(isShowing ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /// Resolves the bundled character database for the alternate's structure
+    /// (the lookup session only carries the character that was looked up).
+    private static let characterData: CharacterDataStore? = {
+        guard let path = Bundle.main.path(forResource: "character_data",
+                                          ofType: "db") else { return nil }
+        return CharacterDataStore(path: path)
+    }()
+
+    /// DEBUG: `-HCCRStrokeAlternate` opens the sheet already showing the
+    /// other-script character, so the tap-to-switch path can be captured from
+    /// simctl (which cannot tap). Production always starts on the character
+    /// that was tapped.
+    static var startsOnAlternateInTests: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("-HCCRStrokeAlternate")
+        #else
+        return false
+        #endif
+    }
+}
+
+/// The animation square's chrome — the fill and the orange ring — shared by the
+/// live web view and the placeholder that stands in for it before it mounts.
+private struct AnimationSquare: View {
+    let edge: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(Color(.tertiarySystemBackground))
+            .frame(width: edge, height: edge)
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color(.systemOrange), lineWidth: 2)
+            }
+    }
+}
+
+/// What the square shows until the web view is mounted and hanzi-writer has the
+/// character's data: a spinner in the same chrome, so the sheet never opens
+/// onto an empty square. A static glyph was tried first, but handing over from
+/// a finished-looking character to the stroke animation read as a jump.
+private struct AnimationPlaceholder: View {
+    let character: String
+
+    var body: some View {
+        AnimationSquare(edge: StrokeAnimationBox.popupSize)
+            .overlay {
+                ProgressView()
+                    .controlSize(.large)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Loading stroke order for \(character)")
     }
 }
 
@@ -645,18 +1107,21 @@ private struct StrokeAnimationBox: View {
     /// Called when stroke data cannot be loaded (a character outside the
     /// bundled set, offline): the popup falls back to the idle glyph.
     let onFailure: () -> Void
+    /// Called once the writer holds the character's stroke data — the moment
+    /// the glyph is about to be drawn. The popup keeps its static placeholder
+    /// over the square until then, because the freshly created web view is
+    /// blank while WebKit boots and hanzi-writer parses its data.
+    var onReady: () -> Void = {}
 
     /// The writer behind the currently mounted `HWView`, captured in
     /// `onMount` so it can be detached when the box goes away.
     @State private var mountedWriter: HanziWriter?
+    /// The guide strokes are drawn by JavaScript from a plain hex string, so
+    /// they cannot be dynamic colors — the scheme is read here instead.
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(Color(.tertiarySystemBackground))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color(.systemOrange), lineWidth: 2)
-            }
+        AnimationSquare(edge: edge)
             .overlay {
                 HWView(options: options, character: character) { writer in
                     mountedWriter = writer
@@ -670,7 +1135,6 @@ private struct StrokeAnimationBox: View {
                 .allowsHitTesting(false)
                 .onDisappear { detach() }
             }
-            .frame(width: edge, height: edge)
     }
 
     private var options: HWOptions {
@@ -682,8 +1146,17 @@ private struct StrokeAnimationBox: View {
         options.showCharacter = false
         options.strokeColor = Self.hexString(from: .systemOrange)
         // Opaque only — hexString drops alpha, so pick a pre-blended color:
-        // the light-gray guide strokes the animation draws over.
-        options.outlineColor = Self.hexString(from: .systemGray5)
+        // the guide strokes the animation draws the character with. A single
+        // fixed gray cannot serve both appearances: a light one vanishes on the
+        // dark square fill, a dark one on the light fill. (Resolving a dynamic
+        // system color here would depend on the trait collection in effect
+        // when it is read, not on the view's.)
+        options.outlineColor = colorScheme == .dark ? "#4A4A4E" : "#E5E5EA"
+        // The wrapper relays hanzi-writer's own "character data loaded" event,
+        // which is the first moment the square has something to draw.
+        options.onLoadCharDataSuccess = { _ in
+            DispatchQueue.main.async { onReady() }
+        }
         // The wrapper's own failure path never reaches onLoadCharDataError,
         // so intercept the loader itself: bundled stroke_data.db first (no
         // network at all), then one CDN attempt for characters outside the
@@ -768,6 +1241,32 @@ private struct StrokeAnimationBox: View {
         #else
         return false
         #endif
+    }
+}
+
+/// The 简/繁 pill that names the script one card or meanings box is rendered
+/// in. It appears only when the item's own text is decisively written in a
+/// script — script-neutral text (中, 你好) gets no badge rather than claiming
+/// a script it doesn't assert. A mixed input (学發) is what it exists for:
+/// every card and box labels itself, so the results screen stays readable
+/// when the boxes disagree about the script.
+private struct ScriptPill: View {
+    /// The script the item renders in (its box's/card's `script`).
+    let script: ChineseScript
+    /// The item's text — decides whether a badge should appear at all.
+    let text: String
+
+    var body: some View {
+        if ScriptDetector.classify(text).script != nil {
+            Text(script == .traditional ? "繁" : "简")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color(.tertiarySystemBackground)))
+                .overlay(Capsule().strokeBorder(Color(.separator), lineWidth: 1))
+                .accessibilityLabel("\(script.label) script")
+        }
     }
 }
 

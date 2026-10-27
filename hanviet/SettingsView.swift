@@ -7,10 +7,6 @@
 //
 //  A Form in a NavigationStack, sectioned so more settings can be appended
 //  later without reshuffling the screen:
-//    * Character — the default Simplified/Traditional mode: applied at launch
-//      and whenever the text box is empty. Typing/pasting auto-detection and
-//      the mode lock keep their existing rules (see ScriptDetector); this
-//      only picks the starting point.
 //    * Diagnostics — the per-stage latency the header chip used to show,
 //      kept here so removing the chip does not lose the numbers.
 //    * History — last, because it grows with every lookup and would push the
@@ -20,6 +16,10 @@
 //      lands on top of the main screen). A Clear row empties the store; an
 //      empty history shows a placeholder instead.
 //
+//  There is no "default script" setting anymore: one recognition model reads
+//  both scripts, and each lookup's script is derived from its text
+//  (`ScriptDetector.derivedScript`), so there is nothing left to choose.
+//
 
 import SwiftUI
 
@@ -28,11 +28,8 @@ struct SettingsView: View {
     @ObservedObject var history: LookupHistoryStore
 
     /// Runs when a history row is tapped — ContentView restores the text and
-    /// script, dismisses this sheet and re-runs the lookup.
+    /// the recorded script, dismisses this sheet and re-runs the lookup.
     var onSelect: (HistoryEntry) -> Void
-    /// Runs when the default mode changes, so the new default applies
-    /// immediately (while the text box allows it).
-    var onDefaultScriptChanged: (ChineseScript) -> Void
 
     /// Last recognition's per-stage latency, for the Diagnostics section
     /// (moved here from the header chip).
@@ -42,16 +39,9 @@ struct SettingsView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    /// The stored default mode, raw-valued so the Picker can tag on it
-    /// directly. Written here; read by `RecognitionModel.init` at launch and
-    /// pushed back through `onDefaultScriptChanged` for the live update.
-    @AppStorage(RecognitionModel.defaultScriptDefaultsKey)
-    private var storedScript: String = ChineseScript.simplified.rawValue
-
     var body: some View {
         NavigationStack {
             Form {
-                characterSection
                 diagnosticsSection
                 // History last: it grows with every lookup, and at the top it
                 // would push the fixed-size settings down the screen.
@@ -120,27 +110,6 @@ struct SettingsView: View {
         }
         .contentShape(Rectangle())
         .accessibilityLabel("\(entry.text), \(entry.script.label), \(entry.date.formatted(.relative(presentation: .named)))")
-    }
-
-    private var characterSection: some View {
-        Section {
-            Picker("Default script", selection: $storedScript) {
-                ForEach(ChineseScript.allCases) { script in
-                    Text(script.label).tag(script.rawValue)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .onChange(of: storedScript) { _, newValue in
-                if let script = ChineseScript(rawValue: newValue) {
-                    onDefaultScriptChanged(script)
-                }
-            }
-        } header: {
-            Text("Character")
-        } footer: {
-            Text("The default mode the app starts in.")
-        }
     }
 
     private var diagnosticsSection: some View {

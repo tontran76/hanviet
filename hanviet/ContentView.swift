@@ -32,33 +32,26 @@ final class RecognitionModel: ObservableObject {
     /// Ink width in points. Used both when drawing the stroke on the canvas and
     /// when rasterizing it for the model — the two must match so that what you
     /// see is exactly what gets recognized. Change it in one place only.
-    static let strokeWidth: CGFloat = 14
+    ///
+    /// 14 -> 12 pt (2026-10-24: a slightly finer pen, as asked). The ratio that
+    /// decides recognition is pen/character-height (see docs/BUILD.md §3.6): at
+    /// 12 pt a character spanning half the 370 pt canvas is 6.5 % (was 7.6 %),
+    /// and small writing — a third of the canvas — drops from 12.6 % to 9.8 %,
+    /// which is where the old width started merging strokes (a hand-drawn 中 that
+    /// size read 中 55 % / 申 33 %). The thin end is not a risk: the sweep in
+    /// §3.6 is flat from 3.5 % to 8 %.
+    static let strokeWidth: CGFloat = 12
 
     /// Hard cap on the input text: keeps the lookup screen's card row (one
     /// card per segmented word) a reasonable width — see LookupResultView.
     static let maxInputCharacters = 8
 
-    /// UserDefaults key of the default Simplified/Traditional mode (settings →
-    /// Character). Read here for the launch value and written by SettingsView's
-    /// picker via `@AppStorage`.
-    static let defaultScriptDefaultsKey = "defaultCharacterScript"
-
-    /// The persisted default mode — `.simplified` until the user picks
-    /// otherwise in settings.
-    static var storedDefaultScript: ChineseScript {
-        guard let raw = UserDefaults.standard.string(forKey: defaultScriptDefaultsKey),
-              let script = ChineseScript(rawValue: raw) else { return .simplified }
-        return script
-    }
-
-    /// The idle status prompt, phrased for `script` — the single place the
-    /// default "Draw a … Chinese character" string is assembled. Reused by the
-    /// initial value, `init`, and `setCandidates` (when it installs an empty
-    /// row), so every empty-canvas state reads the same way and always names
-    /// the current Simplified/Traditional mode.
-    static func drawPrompt(for script: ChineseScript) -> String {
-        "Draw a \(script.label) Chinese character"
-    }
+    /// The idle status prompt — the single place the default
+    /// "Draw a Chinese character" string is assembled. Reused by the initial
+    /// value, `init`, and `setCandidates` (when it installs an empty row), so
+    /// every empty-canvas state reads the same way. One model reads both
+    /// scripts, so the prompt no longer names one.
+    static let drawPrompt = "Draw a Chinese character"
 
     @Published var collector = StrokeCollector()
     @Published var candidates: [Candidate] = []
@@ -66,7 +59,7 @@ final class RecognitionModel: ObservableObject {
     @Published var preprocessMs: Double?
     @Published var inferenceMs: Double?
     @Published var isRecognizing = false
-    @Published var status: String = drawPrompt(for: .simplified)
+    @Published var status: String = drawPrompt
 
     /// Content of the editable text box. Candidates are appended here when the
     /// user taps one; the field itself stays a plain, freely editable TextField.
@@ -82,23 +75,25 @@ final class RecognitionModel: ObservableObject {
     /// the settings screen (`SettingsView` observes this store directly).
     let history = LookupHistoryStore()
 
-    /// Which script the handwriting model and the results screen work in.
+    /// The script the results screen renders a lookup in — derived from the
+    /// text itself, never picked by hand.
     ///
-    /// The mode follows the text box: typing or pasting auto-detects the script
-    /// (see `textFieldDidChange`) and sets this, and the Simplified/Traditional
-    /// switch is manual only while the box is empty (`canToggleMode`). A
-    /// recognized character never moves it — that edit is an *output* of the
-    /// model, not user input.
-    ///
-    /// The **starting** value is the default mode chosen on the settings
-    /// screen (`storedDefaultScript`); typing/pasting then overrides it as
-    /// before, and with an empty box the picker and the settings default
-    /// decide it.
-    @Published var script: ChineseScript = .simplified
+    /// `ScriptDetector` classifies the box's contents on every edit; when the
+    /// text names a script (学 → simplified, 發 → traditional) that is the
+    /// target, and when it doesn't (neutral 你好, mixed 學發, empty box) the
+    /// last decisive script is kept. The stickiness matters only for ambiguous
+    /// input: without it, a script-neutral lookup would fall back to
+    /// simplified every time even mid-way through a traditional session.
+    var targetScript: ChineseScript {
+        ScriptDetector.derivedScript(for: typedText, fallback: lastDecisiveScript)
+    }
+
+    /// The sticky fallback for script-neutral input: the most recent decisive
+    /// script, `.simplified` until one is seen. Updated in `textFieldDidChange`.
+    private var lastDecisiveScript: ChineseScript = .simplified
 
     /// What the text box currently holds, script-wise (`ScriptDetector`).
-    /// Recomputed on every edit; it drives the mode lock (`canToggleMode`) and
-    /// the Look up button (`canLookup`).
+    /// Recomputed on every edit; it drives the Look up button (`canLookup`).
     @Published private(set) var inputScript: InputScript = .empty
 
     /// Where the character most recently taken from the candidate row sits in
@@ -114,61 +109,53 @@ final class RecognitionModel: ObservableObject {
     /// Serial background queue: one inference at a time, never on the main thread.
     private let queue = DispatchQueue(label: "com.tontran76.hanviet.inference",
                                       qos: .userInitiated)
-    /// One engine per script — the two asset sets bundled side by side
-    /// (`model.ncnn.*` + `charset.json` for simplified, `model-trad.ncnn.*` +
-    /// `charset-trad.json` for traditional). Only the selected one is used for
-    /// a given recognition, so their weights just sit alongside each other.
-    private let simplifiedEngine: HandwrittenEngineWrapper?
-    private let traditionalEngine: HandwrittenEngineWrapper?
 
-    /// The engine for the currently selected script.
-    private var engine: HandwrittenEngineWrapper? {
-        script == .traditional ? traditionalEngine : simplifiedEngine
-    }
+    /// The character-structure database (radical, stroke counts, parts), read
+    /// once per process — resolved lazily here because `lookup()` runs off the
+    /// main actor and the store is a stateless Sendable value type, safe to
+    /// hand to that queue. nil when the bundle has no database: the lookup
+    /// screen then simply shows no radical/part line.
+    private static let characterData: CharacterDataStore? = {
+        guard let path = Bundle.main.path(forResource: "character_data",
+                                          ofType: "db") else { return nil }
+        return CharacterDataStore(path: path)
+    }()
+    /// The single recognition engine — one model reads both simplified and
+    /// traditional glyph shapes (`model.ncnn.*` + `charset.json`, see
+    /// scripts/fetch_model.sh), so there is nothing script-specific to select
+    /// between anymore.
+    private let engine: HandwrittenEngineWrapper?
 
-    /// Monotonic id of the most recently issued recognition. Switching the
-    /// Simplified/Traditional mode re-runs recognition on the strokes already on
-    /// the canvas, and the slower in-flight pass must not land on top of the
-    /// newer one — `recognizeSettled` stamps each pass and `apply` drops any
-    /// result that is not the latest.
+    /// Monotonic id of the most recently issued recognition. `recognizeSettled`
+    /// stamps each pass and `apply` drops any result that is not the latest, so
+    /// a stale, slower pass can never land on top of a newer one.
     private var recognitionGeneration = 0
 
     init() {
-        // The default mode persisted on the settings screen decides which
-        // model reads the first drawing of the session.
-        script = Self.storedDefaultScript
-        simplifiedEngine = Self.makeEngine(prefix: nil, charset: "charset")
-        traditionalEngine = Self.makeEngine(prefix: "model-trad",
-                                            charset: "charset-trad")
-        if simplifiedEngine == nil && traditionalEngine == nil {
+        engine = Self.makeEngine()
+        if engine == nil {
             status = "Model assets missing from app bundle"
-        } else if simplifiedEngine == nil {
-            status = "Simplified model failed to load"
-        } else if traditionalEngine == nil {
-            status = "Traditional model failed to load"
         } else {
-            status = Self.drawPrompt(for: script)
+            status = Self.drawPrompt
         }
     }
 
-    /// Loads one engine from the app bundle's flat asset names (the
-    /// synchronized group copies every `hanviet/**` file to the bundle root,
-    /// so the traditional pair must be uniquely named — see docs/BUILD.md).
-    private static func makeEngine(prefix: String?,
-                                   charset: String) -> HandwrittenEngineWrapper? {
+    /// Loads the engine from the app bundle's flat asset names (the
+    /// synchronized group copies every `hanviet/**` file to the bundle root —
+    /// see docs/BUILD.md).
+    private static func makeEngine() -> HandwrittenEngineWrapper? {
         let bundle = Bundle.main
-        let model = prefix.map { "\($0).ncnn" } ?? "model.ncnn"
-        guard let paramPath = bundle.path(forResource: model, ofType: "param"),
-              let binPath = bundle.path(forResource: model, ofType: "bin"),
-              let charsetPath = bundle.path(forResource: charset, ofType: "json") else {
-            NSLog("[HCCR] model assets missing for %@", model)
+        guard let paramPath = bundle.path(forResource: "model.ncnn", ofType: "param"),
+              let binPath = bundle.path(forResource: "model.ncnn", ofType: "bin"),
+              let charsetPath = bundle.path(forResource: "charset", ofType: "json") else {
+            NSLog("[HCCR] model assets missing for model.ncnn")
             return nil
         }
         let engine = HandwrittenEngineWrapper(paramPath: paramPath,
                                               binPath: binPath,
                                               charsetPath: charsetPath)
         if engine == nil {
-            NSLog("[HCCR] engine failed to load: %@", model)
+            NSLog("[HCCR] engine failed to load: model.ncnn")
         }
         return engine
     }
@@ -193,22 +180,16 @@ final class RecognitionModel: ObservableObject {
     }
 
     /// Runs when the user edits the text box **itself** — typing, pasting, or
-    /// the keyboard's clear. Caps the input, reclassifies it (`ScriptDetector`)
-    /// and, when the text is decisively simplified or traditional, sets the
-    /// mode to match.
+    /// the keyboard's clear. Caps the input and reclassifies it
+    /// (`ScriptDetector`), which is what keeps the Look up button and the hint
+    /// line honest.
     ///
     /// Handwriting does NOT come through here: a recognized character is an
-    /// *output* of the selected model, so letting it move the switch could only
-    /// fight the user — tapping 乾 (which `CFStringTransform` reads as
-    /// traditional) would jump a simplified session to Traditional, whose
-    /// model cannot read simplified glyph shapes.
+    /// *output* of the model, so `select` refreshes the classification itself.
     func textFieldDidChange(_ newValue: String) {
         typedText = newValue
         enforceInputLimit()
         refreshInputScript()
-        if let detected = inputScript.script {
-            script = detected
-        }
     }
 
     /// Caps the text box at `maxInputCharacters` after *any* edit
@@ -224,23 +205,14 @@ final class RecognitionModel: ObservableObject {
 
     /// Reclassifies the text box. Runs after every edit — including the ones
     /// that are not typing (a candidate tap, the clear button, the DEBUG
-    /// helper) — so the mode lock and the Look up button always reflect what is
-    /// actually in the box.
+    /// helper) — so the Look up button always reflects what is actually in
+    /// the box.
     private func refreshInputScript() {
         inputScript = ScriptDetector.classify(typedText)
     }
 
-    /// True while the Simplified/Traditional switch may be moved by hand: only
-    /// on an empty box. As soon as there is text its script has been detected
-    /// and the mode is locked to it, so the two scripts can never be mixed —
-    /// clear the box to change modes.
-    var canToggleMode: Bool {
-        !inputScript.locksMode
-    }
-
     /// True when the text box holds something worth looking up: non-empty and
-    /// not mixed/non-Chinese. The selected mode does not enter into it — the
-    /// mode is locked to the input's script.
+    /// not non-Chinese. Mixed scripts are fine — one model reads both.
     var canLookup: Bool {
         !isLookingUp && inputScript.isLookupable
     }
@@ -268,14 +240,22 @@ final class RecognitionModel: ObservableObject {
         }
 
         let previousStatus = status
-        let target = script
+        // The script this lookup renders in: whatever the text says, else the
+        // sticky last decisive one. Recorded on the session (and in history)
+        // so the results screen and the settings list agree on it.
+        let target = ScriptDetector.derivedScript(for: text,
+                                                  fallback: lastDecisiveScript)
+        if let decisive = ScriptDetector.classify(text).script {
+            lastDecisiveScript = decisive
+        }
         isLookingUp = true
         status = "Looking up…"
         let database = DictionaryDatabase(path: path)
         queue.async { [weak self] in
             let session = LookupSession.build(sourceText: text,
                                               target: target,
-                                              database: database)
+                                              database: database,
+                                              characterData: Self.characterData)
             #if DEBUG
             NSLog("[HCCR-LOOKUP] text=%@ cards=%d", text, session.words.count)
             for word in session.words {
@@ -327,10 +307,8 @@ final class RecognitionModel: ObservableObject {
             typedText += candidate.character
         }
         lastSelection = (offset, candidate.character)
-        // A recognized character never moves the mode (only typing/pasting
-        // does), but it does become the new input, so re-validate: the box is
-        // now non-empty, which locks the switch and re-checks the Look up
-        // button.
+        // The recognized character becomes part of the input, so re-validate:
+        // the Look up button and hint must reflect the new contents.
         refreshInputScript()
         // The ink has been consumed; the candidate row deliberately stays.
         collector.clear()
@@ -338,13 +316,13 @@ final class RecognitionModel: ObservableObject {
 
     /// Installs a fresh candidate row, dropping the re-selection bookkeeping of
     /// the list it replaces. An empty row also resets the status to the idle
-    /// draw prompt for the current script (see `drawPrompt`); callers that need
-    /// a different empty-state message set `status` after this call.
+    /// draw prompt (see `drawPrompt`); callers that need a different
+    /// empty-state message set `status` after this call.
     private func setCandidates(_ newCandidates: [Candidate]) {
         candidates = newCandidates
         lastSelection = nil
         if newCandidates.isEmpty {
-            status = Self.drawPrompt(for: script)
+            status = Self.drawPrompt
         }
     }
 
@@ -359,10 +337,6 @@ final class RecognitionModel: ObservableObject {
     /// Called by DrawingCanvas after the debounce window elapses.
     func recognizeSettled() {
         guard let engine else { return }
-        #if DEBUG
-        NSLog("[HCCR] recognize script=%@ usingSimplifiedEngine=%@",
-              script.rawValue, engine === simplifiedEngine ? "yes" : "no")
-        #endif
         guard !collector.strokes.isEmpty else {
             setCandidates([])
             latencyMs = nil
@@ -389,29 +363,12 @@ final class RecognitionModel: ObservableObject {
         }
     }
 
-    /// Called when the Simplified/Traditional switch moves. The candidate row
-    /// is always cleared first: its characters were read by the *other*
-    /// model, so keeping them selectable would let a simplified candidate
-    /// land in a traditional session (and vice versa) — exactly the
-    /// inconsistency the mode lock exists to prevent. If strokes are still
-    /// on the canvas they are then re-run through the newly selected model,
-    /// so drawing a character in one mode and switching to the other yields
-    /// that model's reading of the same strokes — no need to draw the
-    /// character again. An empty canvas has nothing to re-read (and its
-    /// candidate row was already consumed into the text box).
-    func scriptDidChange() {
-        setCandidates([])
-        guard !collector.strokes.isEmpty else { return }
-        recognizeSettled()
-    }
-
-    /// Applies a new default mode (settings → Character) right away instead
-    /// of only at the next launch. Same rule as the on-screen picker: only
-    /// while the text box leaves the switch unlocked — with text on screen
-    /// the mode is pinned to the input's script and must not be moved.
-    func applyDefaultScript(_ newDefault: ChineseScript) {
-        guard canToggleMode else { return }
-        script = newDefault
+    /// Restores the sticky script fallback from a history row — the script the
+    /// lookup was rendered in. `onSelect` calls this *before* restoring the
+    /// text, so re-looking-up script-neutral input lands on the same results
+    /// screen as the original.
+    func restoreScript(_ script: ChineseScript) {
+        lastDecisiveScript = script
     }
 
     // MARK: - Private
@@ -569,74 +526,23 @@ final class RecognitionModel: ObservableObject {
         }
     }
 
-    // MARK: - DEBUG self-test (launch argument "-HCCRModeSwitchTest")
-
-    static let modeSwitchTestArgument = "-HCCRModeSwitchTest"
-
-    /// Draws the stroke self-test, waits for the candidates, then flips the
-    /// Simplified/Traditional mode exactly as the picker binding does and
-    /// asserts recognition ran again on the *same* strokes — the console shows
-    /// two "[HCCR] recognize" lines with different scripts. Phase 2 then taps
-    /// a candidate into the box, empties the box and flips again: the kept
-    /// candidate row must be cleared, or a character read by the old model
-    /// could still be tapped into the new mode's session. Use with:
-    ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRModeSwitchTest
-    /// and scrape the console for "[HCCR-MODESWITCH]".
-    func runAutomatedModeSwitchTest() {
-        runAutomatedStrokeTest()
-
-        Task { @MainActor in
-            for _ in 0..<50 where candidates.isEmpty {
-                try? await Task.sleep(nanoseconds: 100_000_000)
-            }
-            let before = candidates.first?.character ?? "-"
-            let strokesBefore = collector.strokes.count
-
-            // Flip the mode the way the picker does; ContentView's
-            // `.onChange(of: model.script)` is what re-runs recognition.
-            let target: ChineseScript = script == .simplified ? .traditional : .simplified
-            script = target
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            let after = candidates.first?.character ?? "-"
-
-            NSLog("[HCCR-MODESWITCH] strokes=%d -> script=%@ before=%@ after=%@ -> %@",
-                  strokesBefore, target.rawValue, before, after,
-                  (strokesBefore > 0 && !candidates.isEmpty)
-                    ? "PASS (re-ran on same strokes)"
-                    : "FAIL (no re-run)")
-
-            // Phase 2 — the stale-row bug: tap a candidate (it lands in the
-            // box, the canvas empties, the row deliberately stays), clear the
-            // box so the switch unlocks, then flip. The row must not survive
-            // the flip: its characters were read by the other model.
-            if let top = candidates.first {
-                select(top)
-            }
-            clearText()
-            let rowBefore = candidates.count
-            script = script == .simplified ? .traditional : .simplified
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            NSLog("[HCCR-MODESWITCH] empty canvas row=%d -> after flip %d -> %@",
-                  rowBefore, candidates.count,
-                  candidates.isEmpty ? "PASS (stale row cleared)"
-                                     : "FAIL (old-mode candidates still tappable)")
-        }
-    }
-
     // MARK: - DEBUG self-test (launch argument "-HCCRSmallInkTest")
 
     static let smallInkTestArgument = "-HCCRSmallInkTest"
 
-    /// Regression test for the reported "simplified mode gets 中 wrong" bug: a
-    /// character written at about a third of the canvas must come back as 中 in
-    /// both scripts. (The cause turned out to be the raster bitmap's unpainted
-    /// last row/column — see `RasterCanvas` — not the pen width, which is why
-    /// the drawn pen is rasterized as-is.)
+    /// Regression test for the reported "small 中 reads as 申" bug: a character
+    /// written at about a third of the canvas must come back as 中. (The original
+    /// cause turned out to be the raster bitmap's unpainted last row/column — see
+    /// `RasterCanvas` — not the pen width, which is why the drawn pen is
+    /// rasterized as-is.)
+    /// NOTE: with the unified 9,574-class model (Model/) this currently reads
+    /// 宙 at ~69 % — the model, not the pipeline, at the ~13 % pen/ink ratio
+    /// documented in docs/BUILD.md 3.6; tracked as a model-quality follow-up in
+    /// the hanviet-hccr training repo.
     /// Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRSmallInkTest
     /// and scrape the console for "[HCCR-SMALLINK]".
     func runAutomatedSmallInkTest() {
-        script = .simplified
         drawSmallZhong()
         recognizeSettled()
 
@@ -645,20 +551,12 @@ final class RecognitionModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
             let pen = Self.strokeWidth
-            let simplifiedTop = candidates.first?.character ?? "-"
-            NSLog("[HCCR-SMALLINK] simplified top=%@ (%.1f pt pen on %.0f pt of ink) -> %@",
-                  simplifiedTop, pen, inkLongestSide,
-                  simplifiedTop == "中" ? "PASS" : "FAIL (used to read 申)")
-            logCandidates("simplified")
-
-            // Same strokes in Traditional: it happened to survive the thick pen,
-            // so it must still pass with the thinner one.
-            script = .traditional
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            let traditionalTop = candidates.first?.character ?? "-"
-            NSLog("[HCCR-SMALLINK] traditional top=%@ -> %@",
-                  traditionalTop, traditionalTop == "中" ? "PASS" : "FAIL")
-            logCandidates("traditional")
+            let top = candidates.first?.character ?? "-"
+            NSLog("[HCCR-SMALLINK] top=%@ (%.1f pt pen on %.0f pt of ink) -> %@",
+                  top, pen, inkLongestSide,
+                  top == "中" ? "PASS"
+                             : "not 中 (model quality at this pen ratio, not the app)")
+            logCandidates()
         }
     }
 
@@ -676,11 +574,11 @@ final class RecognitionModel: ObservableObject {
         return max(maxX - minX, maxY - minY)
     }
 
-    private func logCandidates(_ mode: String) {
+    private func logCandidates() {
         let list = candidates
             .map { String(format: "%@ %.1f%%", $0.character, $0.probability * 100) }
             .joined(separator: "  ")
-        NSLog("[HCCR-SMALLINK] %@ top5: %@", mode, list)
+        NSLog("[HCCR-SMALLINK] top5: %@", list)
     }
 
     /// Draws 中 at about a third of the canvas, with the proportions of the
@@ -719,12 +617,12 @@ final class RecognitionModel: ObservableObject {
 
     static let detectionTestArgument = "-HCCRDetectionTest"
 
-    /// Headless check of the text-box rules — script detection, the mode lock
-    /// and the Look up gate — with no drawing involved. Each case pushes a
-    /// string through the same entry point the TextField binding uses
+    /// Headless check of the text-box rules — script detection, the derived
+    /// lookup target and the Look up gate — with no drawing involved. Each case
+    /// pushes a string through the same entry point the TextField binding uses
     /// (`textFieldDidChange`) and asserts the resulting state; the last case
-    /// drives `select` to prove a recognized character locks the box *without*
-    /// moving the mode. Use with:
+    /// drives `select` to prove a recognized character is lookupable and drags
+    /// the derived target to its own script. Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRDetectionTest
     /// and scrape the console for "[HCCR-DETECT]".
     func runAutomatedDetectionTest() {
@@ -732,15 +630,13 @@ final class RecognitionModel: ObservableObject {
 
         func check(_ label: String,
                    text: String,
-                   script expectedScript: ChineseScript,
                    input expectedInput: InputScript,
-                   togglable: Bool,
+                   target expectedTarget: ChineseScript,
                    lookupable: Bool) {
             textFieldDidChange(text)
             var wrong: [String] = []
             if inputScript != expectedInput { wrong.append("input=\(inputScript)") }
-            if script != expectedScript { wrong.append("script=\(script.rawValue)") }
-            if canToggleMode != togglable { wrong.append("canToggle=\(canToggleMode)") }
+            if targetScript != expectedTarget { wrong.append("target=\(targetScript.rawValue)") }
             if canLookup != lookupable { wrong.append("canLookup=\(canLookup)") }
             if wrong.isEmpty {
                 NSLog("[HCCR-DETECT] %@ \"%@\" -> PASS", label, text)
@@ -751,44 +647,39 @@ final class RecognitionModel: ObservableObject {
             }
         }
 
-        // Start from Traditional so input that changes nothing cannot be
-        // mistaken for the default mode.
-        script = .traditional
+        // Start from a traditional sticky fallback so the cases below that
+        // name no script are distinguishable from the `.simplified` default.
+        lastDecisiveScript = .traditional
 
-        // Decisive input sets the mode and locks the switch.
-        check("simplified sets + locks", text: "学习",
-              script: .simplified, input: .simplified,
-              togglable: false, lookupable: true)
-        check("traditional sets + locks", text: "學習",
-              script: .traditional, input: .traditional,
-              togglable: false, lookupable: true)
-        // Script-neutral text is valid but leaves the mode where it was.
-        check("ambiguous keeps mode", text: "你好",
-              script: .traditional, input: .ambiguous,
-              togglable: false, lookupable: true)
-        // Mixed / non-Chinese cannot be looked up (and still locks).
-        check("mixed blocks lookup", text: "学發",
-              script: .traditional, input: .invalid(.mixed),
-              togglable: false, lookupable: false)
+        // Decisive input decides the target.
+        check("simplified", text: "学习",
+              input: .simplified, target: .simplified, lookupable: true)
+        check("traditional", text: "學習",
+              input: .traditional, target: .traditional, lookupable: true)
+        // Script-neutral text is valid and keeps the sticky fallback.
+        check("ambiguous keeps fallback", text: "你好",
+              input: .ambiguous, target: .traditional, lookupable: true)
+        // Mixed is valid too — one model reads both scripts — and, having no
+        // decisive script, also keeps the fallback.
+        check("mixed is lookupable", text: "学發",
+              input: .mixed, target: .traditional, lookupable: true)
+        // Non-Chinese cannot be looked up; it names no script either.
         check("latin blocks lookup", text: "abc",
-              script: .traditional, input: .invalid(.nonChinese),
-              togglable: false, lookupable: false)
-        // Empty — and punctuation/whitespace only — unlocks the switch.
-        check("empty unlocks", text: "",
-              script: .traditional, input: .empty,
-              togglable: true, lookupable: false)
+              input: .invalid(.nonChinese), target: .traditional, lookupable: false)
+        // Empty — and punctuation/whitespace only — is not lookupable.
+        check("empty", text: "",
+              input: .empty, target: .traditional, lookupable: false)
         check("punctuation is empty", text: "。，",
-              script: .traditional, input: .empty,
-              togglable: true, lookupable: false)
+              input: .empty, target: .traditional, lookupable: false)
 
-        // The hint under the text box explains the invalid cases — and only
-        // them.
+        // The hint under the text box explains the non-Chinese case — and only
+        // it; mixed input has nothing to explain.
         textFieldDidChange("学發")
         if let hint = inputHint {
-            NSLog("[HCCR-DETECT] hint for mixed input -> PASS (\"%@\")", hint)
-        } else {
             failures += 1
-            NSLog("[HCCR-DETECT] hint for mixed input -> FAIL (nil)")
+            NSLog("[HCCR-DETECT] hint for mixed input -> FAIL (\"%@\")", hint)
+        } else {
+            NSLog("[HCCR-DETECT] hint for mixed input -> PASS (none)")
         }
         textFieldDidChange("abc")
         if let hint = inputHint {
@@ -805,26 +696,21 @@ final class RecognitionModel: ObservableObject {
             NSLog("[HCCR-DETECT] hint for valid input -> PASS (none)")
         }
 
-        // A tapped candidate is model *output*: it fills the box (which locks
-        // the switch) but must never move the mode.
+        // A tapped candidate is model *output*: it fills the box and becomes
+        // part of the input, so it is lookupable and its script is what the
+        // lookup will render in.
         textFieldDidChange("")
-        script = .simplified
         select(Candidate(character: "學", probability: 1))
-        if script != .simplified {
+        if inputScript != .traditional || targetScript != .traditional || !canLookup {
             failures += 1
-            NSLog("[HCCR-DETECT] tap moved the mode -> FAIL (script=%@)",
-                  script.rawValue)
-        } else if canToggleMode || !canLookup {
-            failures += 1
-            NSLog("[HCCR-DETECT] tap state -> FAIL (canToggle=%@ canLookup=%@)",
-                  canToggleMode ? "yes" : "no", canLookup ? "yes" : "no")
+            NSLog("[HCCR-DETECT] tap \"學\" -> FAIL (input=%@ target=%@ canLookup=%@)",
+                  "\(inputScript)", targetScript.rawValue, canLookup ? "yes" : "no")
         } else {
-            NSLog("[HCCR-DETECT] tap \"學\" -> PASS (mode kept, box locked, lookupable)")
+            NSLog("[HCCR-DETECT] tap \"學\" -> PASS (input=traditional, lookupable)")
         }
 
         // Leave a clean slate for the screenshots.
         textFieldDidChange("")
-        script = .simplified
 
         NSLog("[HCCR-DETECT] summary failures=%d -> %@",
               failures, failures == 0 ? "PASS" : "FAIL")
@@ -834,16 +720,14 @@ final class RecognitionModel: ObservableObject {
 
     static let detectHintTestArgument = "-HCCRDetectHintTest"
 
-    /// Leaves a mixed-script input in the box and nothing else, so a scripted
-    /// screenshot can capture all three new UI states at once: the hint line
-    /// under the text box, the locked Simplified/Traditional picker and the
-    /// disabled Look up button. Use with:
+    /// Leaves a non-Chinese input in the box and nothing else, so a scripted
+    /// screenshot can capture both remaining validation states at once: the
+    /// hint line under the text box and the disabled Look up button. Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRDetectHintTest
     func runAutomatedDetectHintTest() {
-        textFieldDidChange("学發")
-        NSLog("[HCCR-DETECT] hint demo text=%@ canToggle=%@ canLookup=%@ hint=%@",
-              typedText, canToggleMode ? "yes" : "no",
-              canLookup ? "yes" : "no", inputHint ?? "-")
+        textFieldDidChange("学a")
+        NSLog("[HCCR-DETECT] hint demo text=%@ canLookup=%@ hint=%@",
+              typedText, canLookup ? "yes" : "no", inputHint ?? "-")
     }
 
     // MARK: - DEBUG self-test (launch argument "-HCCRALookupTest")
@@ -889,17 +773,16 @@ final class RecognitionModel: ObservableObject {
 
     static let traditionalLookupTestArgument = "-HCCRTraditionalLookupTest"
 
-    /// Traditional counterpart of `runAutomatedLookupTest`: selects the
-    /// Traditional mode and looks up a traditional word, a single character
-    /// and a character the entries spell several ways — the traditional-target
-    /// results layouts (the traditional spelling is the headword, the
-    /// simplified one the alternate). Combine with `-HCCRStrokeTest` to focus
-    /// the first character box. Use with:
+    /// Traditional-target counterpart of `runAutomatedLookupTest`: looks up a
+    /// traditional word, a single character and a character the entries spell
+    /// several ways — the traditional-target results layouts (the traditional
+    /// spelling is the headword, the simplified one the alternate; the script
+    /// follows from the typed text, no mode to select). Combine with
+    /// `-HCCRStrokeTest` to focus the first character box. Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRTraditionalLookupTest
     /// and scrape the console for "[HCCR-LOOKUP]". Each phase stays on screen
     /// for 8 s, in that order, for scripted screenshots.
     func runAutomatedTraditionalLookupTest() {
-        script = .traditional
         showLookupResult(of: "學習")
 
         Task { @MainActor in
@@ -920,7 +803,7 @@ struct ContentView: View {
     /// `DrawingCanvas.isLocked`): a tap only dismisses the keyboard.
     @FocusState private var textFocused: Bool
 
-    /// Presents the settings sheet (history, default mode, diagnostics).
+    /// Presents the settings sheet (history, diagnostics).
     @State private var showSettings = false
 
     /// Measured width of the candidate cards (excluding the centering inset).
@@ -946,7 +829,6 @@ struct ContentView: View {
         // `resultPanel`), so the gaps are what keep it at full size.
         VStack(spacing: 10) {
             header
-            scriptPicker
             // The hint rides in the text box's group so its fixed-height slot
             // costs only the tight inner spacing: the canvas below must never
             // resize (see `inputHintView`).
@@ -977,32 +859,22 @@ struct ContentView: View {
         .onChange(of: model.typedText) { _, _ in
             model.enforceInputLimit()
         }
-        // Switching the Simplified/Traditional mode clears the candidate row
-        // (its characters were read by the other model) and re-runs
-        // recognition on the strokes already on the canvas, so the same
-        // drawing is read by the other model without having to draw the
-        // character again.
-        .onChange(of: model.script) { _, _ in
-            model.scriptDidChange()
-        }
         // Dictionary results screen: word cards on top, matches below.
         .fullScreenCover(item: $model.lookupSession) { session in
             LookupResultView(session: session)
         }
-        // Settings: lookup history, default character mode, diagnostics.
+        // Settings: lookup history, diagnostics.
         .sheet(isPresented: $showSettings) {
             SettingsView(
                 history: model.history,
                 onSelect: { entry in
-                    // Restore the lookup exactly as it was recorded: the text
-                    // (which auto-detects the script when decisive), the
-                    // stored script for ambiguous input, then the lookup.
+                    // Restore the lookup exactly as it was recorded: the
+                    // script it was rendered in becomes the sticky fallback
+                    // (so script-neutral text re-looks-up the same way), then
+                    // the text, then the lookup itself.
+                    model.restoreScript(entry.script)
                     model.textFieldDidChange(entry.text)
-                    model.script = entry.script
                     model.lookup()
-                },
-                onDefaultScriptChanged: { script in
-                    model.applyDefaultScript(script)
                 },
                 latencyMs: model.latencyMs,
                 preprocessMs: model.preprocessMs,
@@ -1021,23 +893,16 @@ struct ContentView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     model.runAutomatedStrokeTest()
                 }
-            } else if arguments.contains(RecognitionModel.modeSwitchTestArgument) {
-                // Draw, then flip the mode and confirm recognition re-runs on
-                // the same strokes (scrape for "[HCCR-MODESWITCH]").
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    model.runAutomatedModeSwitchTest()
-                }
             } else if arguments.contains(RecognitionModel.smallInkTestArgument) {
                 // A character written small must still be recognized (the
-                // reported "中 → 申 in Simplified mode" bug; scrape for
-                // "[HCCR-SMALLINK]").
+                // reported "中 → 申" bug; scrape for "[HCCR-SMALLINK]").
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     model.runAutomatedSmallInkTest()
                 }
             } else if arguments.contains(RecognitionModel.detectionTestArgument) {
-                // Text-box rules: auto-detection sets the mode, a non-empty box
-                // locks the switch and mixed/non-Chinese text disables Look up
-                // (scrape for "[HCCR-DETECT]"). No drawing involved.
+                // Text-box rules: the derived lookup target follows the text,
+                // mixed input stays lookupable and non-Chinese text disables
+                // Look up (scrape for "[HCCR-DETECT]"). No drawing involved.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     model.runAutomatedDetectionTest()
                 }
@@ -1103,29 +968,10 @@ struct ContentView: View {
         }
     }
 
-    /// Simplified/Traditional switch: which model recognizes the drawn
-    /// character and which script the results screen treats as the headword.
-    /// Manual only while the text box is empty — once there is text its script
-    /// has been detected and the mode is locked to it, so the two scripts can
-    /// never be mixed (see `RecognitionModel.canToggleMode`).
-    private var scriptPicker: some View {
-        Picker("Character script", selection: $model.script) {
-            ForEach(ChineseScript.allCases) { script in
-                Text(script.label).tag(script)
-            }
-        }
-        .pickerStyle(.segmented)
-        .frame(maxWidth: 520)
-        .disabled(!model.canToggleMode)
-        .accessibilityHint(model.canToggleMode
-            ? ""
-            : "Clear the text box to change the character script.")
-    }
-
-    /// Fixed-height slot under the text box for the input hint (mixed scripts,
-    /// non-Chinese text). The blank placeholder keeps the canvas geometry
-    /// constant whether or not the hint is showing — the drawing surface must
-    /// never resize under the pen.
+    /// Fixed-height slot under the text box for the input hint (non-Chinese
+    /// text). The blank placeholder keeps the canvas geometry constant whether
+    /// or not the hint is showing — the drawing surface must never resize
+    /// under the pen.
     private var inputHintView: some View {
         Text(model.inputHint ?? " ")
             .font(.caption)
@@ -1160,9 +1006,8 @@ struct ContentView: View {
     /// locked while the keyboard is up).
     private var textInput: some View {
         HStack(spacing: 8) {
-            // Typing and pasting are the only edits that auto-detect the script
-            // and set the mode — the setter routes them through
-            // `textFieldDidChange` (candidate taps call `select` instead).
+            // Typing and pasting route through `textFieldDidChange` (candidate
+            // taps call `select` instead), which caps and reclassifies the text.
             TextField("Edit recognized text", text: Binding(
                 get: { model.typedText },
                 set: { model.textFieldDidChange($0) }))

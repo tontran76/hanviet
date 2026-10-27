@@ -43,6 +43,11 @@ struct SegmenterTest {
         let arguments = Array(CommandLine.arguments.dropFirst())
         let dbPath: String? = (arguments.indices.contains(0)
             && !arguments[0].isEmpty) ? arguments[0] : nil
+        // Positional arg: [1] character_data.db — optional, like the
+        // dictionary: without it the session simply carries no structure.
+        let characterDataPath: String? = (arguments.indices.contains(1)
+            && !arguments[1].isEmpty) ? arguments[1] : nil
+        let characterData = characterDataPath.map(CharacterDataStore.init(path:))
 
         // ---------------------------------------------------------------
         print("1) Exact dictionary words stay a single card (both paths)")
@@ -123,7 +128,8 @@ struct SegmenterTest {
 
             let session = LookupSession.build(sourceText: "学习中国",
                                               target: .simplified,
-                                              database: database)
+                                              database: database,
+                                              characterData: characterData)
             expect(session.words.map(\.text) == ["学习", "中国"],
                    "full pipeline cards (got \(session.words.map(\.text)))")
             expect(session.words.allSatisfy { !$0.entries.isEmpty },
@@ -183,7 +189,8 @@ struct SegmenterTest {
 
             let session = LookupSession.build(sourceText: "学习中国",
                                               target: .simplified,
-                                              database: database)
+                                              database: database,
+                                              characterData: characterData)
             let china = session.words.last?.entries.first
             expect(china?.hanviet == ["trung", "quốc"],
                    "中国 Zhong1 guo2 -> [trung, quốc] (got \(china?.hanviet ?? []))")
@@ -213,6 +220,65 @@ struct SegmenterTest {
                    "学's box carries the same ten words (got \(characters.first?.phrases.map(\.text) ?? []))")
             expect(characters.first?.phrases.first?.entries.first != nil,
                    "listed words arrive pre-resolved (no lookup on tap)")
+
+            // -----------------------------------------------------------
+            print("9b) Per-box script: mixed input labels each box itself")
+            // -----------------------------------------------------------
+            // 学發 mixes the scripts; the segmenter splits it into single
+            // character cards (neither spelling is a dictionary key), and
+            // each card/box derives its own script from its own text —
+            // which is what the results screen's 简/繁 pills read.
+            let mixed = LookupSession.build(sourceText: "学發",
+                                            target: .simplified,
+                                            database: database,
+                                              characterData: characterData)
+            expect(mixed.words.map(\.text) == ["学", "發"],
+                   "学發 splits into two cards (got \(mixed.words.map(\.text)))")
+            expect(mixed.words.map(\.script) == [.simplified, .traditional],
+                   "each card carries its own script (got \(mixed.words.map(\.script)))")
+            expect(mixed.words.allSatisfy { !$0.entries.isEmpty },
+                   "both mixed cards resolve exact matches")
+
+            // Script-neutral text keeps the session's target, per box.
+            let neutral = LookupSession.build(sourceText: "中文",
+                                              target: .traditional,
+                                              database: database,
+                                              characterData: characterData)
+            expect(neutral.words.first?.script == .traditional,
+                   "中 falls back to the session target")
+
+            // A traditional-target session still labels its own cards
+            // traditional, and the simplified word resolves as an alternate.
+            let traditional = LookupSession.build(sourceText: "學習",
+                                                  target: .traditional,
+                                                  database: database,
+                                              characterData: characterData)
+            expect(traditional.words.first?.script == .traditional,
+                   "學習 stays traditional")
+            expect(traditional.words.first?.characters.first?.script == .traditional,
+                   "學's character box is traditional")
+
+            // -----------------------------------------------------------
+            print("9c) Character structure rides on the character box")
+            // -----------------------------------------------------------
+            // Resolved in `build` like the entries and the word lists, so the
+            // box and the stroke-order sheet never touch a database.
+            if characterData != nil {
+                let hao = LookupSession.build(sourceText: "好",
+                                              target: .simplified,
+                                              database: database,
+                                              characterData: characterData)
+                let structure = hao.words.first?.characters.first?.structure
+                expect(structure?.radical == "女",
+                       "好's box carries radical 女 (got \(structure?.radical ?? "-"))")
+                expect(structure?.radicalHanviet == "nữ",
+                       "the radical's Hán-Việt reading is resolved (got \(structure?.radicalHanviet ?? "-"))")
+                expect(structure?.parts.map(\.glyph).joined() == "女子",
+                       "好's parts are 女子 (got \(structure?.parts.map(\.glyph).joined() ?? "-"))")
+                expect(structure?.totalStrokes == 6, "好 is six strokes")
+            } else {
+                print("  skip- character_data.db not supplied — structure run skipped")
+            }
         } else {
             print("  skip- dictionary.db not supplied — readings/frequent-word run skipped")
         }
