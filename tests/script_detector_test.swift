@@ -59,18 +59,44 @@ struct ScriptDetectorTest {
                "mixed names no single script")
 
         // ---------------------------------------------------------------
-        print("4) Invalid: non-Chinese tokens")
+        print("4) Invalid: non-Chinese tokens, and Han mixed with Latin")
         // ---------------------------------------------------------------
         expect(ScriptDetector.classify("abc学习") == .invalid(.nonChinese),
-               "abc学习 -> non-Chinese")
+               "abc学习 -> non-Chinese (a typo, not a query)")
+        expect(ScriptDetector.classify("学xi") == .invalid(.nonChinese),
+               "学xi -> non-Chinese (Han + Latin)")
         expect(ScriptDetector.classify("123") == .invalid(.nonChinese),
-               "123 -> non-Chinese")
-        expect(ScriptDetector.classify("OK") == .invalid(.nonChinese),
-               "OK -> non-Chinese")
+               "123 -> non-Chinese (digits alone name nothing)")
         expect(ScriptDetector.classify("🤣") == .invalid(.nonChinese),
                "emoji -> non-Chinese")
         expect(ScriptDetector.classify("$100") == .invalid(.nonChinese),
                "currency symbol -> non-Chinese")
+        expect(ScriptDetector.classify("каша") == .invalid(.nonChinese),
+               "Cyrillic -> non-Chinese (only ASCII letters are romanised)")
+
+        // ---------------------------------------------------------------
+        print("4b) Romanised input: pinyin and Hán-Việt")
+        // ---------------------------------------------------------------
+        // ASCII letters — with or without tone marks, tone digits, spaces and
+        // apostrophes — are looked up as pinyin / Hán-Việt (InputSearch).
+        expect(ScriptDetector.classify("xuexi") == .romanized,
+               "xuexi -> romanized")
+        expect(ScriptDetector.classify("OK") == .romanized,
+               "OK -> romanized (letters are letters)")
+        expect(ScriptDetector.classify("xué xí") == .romanized,
+               "xué xí (diacritics) -> romanized")
+        expect(ScriptDetector.classify("xue2xi2") == .romanized,
+               "xue2xi2 (tone digits) -> romanized")
+        expect(ScriptDetector.classify("hoc tap") == .romanized,
+               "hoc tap (Hán-Việt) -> romanized")
+        expect(ScriptDetector.classify("Xi'an") == .romanized,
+               "Xi'an (apostrophe ignored) -> romanized")
+        expect(InputScript.romanized.script == nil,
+               "romanised input names no script")
+        expect(InputScript.romanized.isLookupable,
+               "romanised input is lookupable (Look up opens the candidate sheet)")
+        expect(InputScript.romanized.isRomanized && !InputScript.simplified.isRomanized,
+               "isRomanized marks only .romanized")
 
         // ---------------------------------------------------------------
         print("5) Empty and punctuation-only inputs")

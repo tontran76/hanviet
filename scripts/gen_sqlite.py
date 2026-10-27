@@ -31,9 +31,20 @@ second lookup:
                                     -- ("拜拜[bai2 bai2]" -> "拜拜[bái bái]")
         hanviet     TEXT NOT NULL,  -- Hán-Việt syllables for this reading,
                                     -- U+001F-joined ('' = no reading)
-        phrases     TEXT NOT NULL   -- single-Han-char rows only: the ten most
+        phrases     TEXT NOT NULL,  -- single-Han-char rows only: the ten most
                                     -- frequent multi-character dictionary words
                                     -- containing the character, U+001F-joined
+        pinyin_key  TEXT NOT NULL,  -- search key: pinyin without tones, spaces
+                                    -- or apostrophes ("xuexi", "zhongguo");
+                                    -- typed pinyin is normalised to it at
+                                    -- runtime (see InputSearch.swift)
+        hanviet_key TEXT NOT NULL,  -- the same for the Hán-Việt syllables,
+                                    -- space-free ("hoctap", "trungquoc"), one
+                                    -- (first) reading per character; '' when
+                                    -- the entry has no readings at all
+        freq        INTEGER NOT NULL -- corpus frequency of the headword (BCC
+                                    -- multi-domain list), 0 when it is not in
+                                    -- it; ranks pinyin/Hán-Việt candidates
     );
 
 Hán-Việt joining mirrors DictionaryDatabase's old runtime behaviour
@@ -62,6 +73,7 @@ import os
 import re
 import sqlite3
 import sys
+import unicodedata
 from heapq import heappush, heappushpop
 
 SEP = "\x1f"                 # unit separator: joins list fields inside a cell
@@ -265,16 +277,12 @@ def hanviet_of(traditional: str, pinyin: str, readings) -> str:
     return SEP.join(slots)
 
 
-def load_phrases(freq_path: str, known_words):
-    """Top PHRASES_PER_CHAR frequent multi-character words per character.
-
-    `known_words` is the set of multi-character simplified spellings present
-    in CVDICT: a word is only listed when the character box can show its
-    readings, so every listed word is a real dictionary entry. Returns
-    ({character: [word, ...]}, placements) in descending frequency."""
-    heaps = {}
-    placements = 0
-    with open(freq_path, "r", encoding="utf-8") as handle:
+def load_frequencies(path: str) -> dict:
+    """The `token,count` corpus list -> {token: count}, in file order (most
+    frequent first). Feeds both the per-character phrase lists and the `freq`
+    column that ranks pinyin / Hán-Việt candidates."""
+    frequencies = {}
+    with open(path, "r", encoding="utf-8") as handle:
         next(handle, None)                       # header: token,count
         for line in handle:
             line = line.rstrip("\n").rstrip("\r")
@@ -283,22 +291,59 @@ def load_phrases(freq_path: str, known_words):
             comma = line.rfind(",")
             if comma <= 0:
                 continue
-            word = line[:comma]
-            if len(word) < MIN_WORD_LENGTH or word not in known_words:
-                continue
             try:
-                count = int(line[comma + 1:])
+                frequencies[line[:comma]] = int(line[comma + 1:])
             except ValueError:
                 continue
-            placements += 1
-            for character in set(word):
-                heap = heaps.get(character)
-                if heap is None:
-                    heaps[character] = [(count, word)]
-                elif len(heap) < PHRASES_PER_CHAR:
-                    heappush(heap, (count, word))
-                elif (count, word) > heap[0]:
-                    heappushpop(heap, (count, word))
+    return frequencies
+
+
+def search_key(text: str, v_as_u: bool = False) -> str:
+    """The key typed pinyin / Hán-Việt is normalised to (InputSearch.swift
+    mirrors this exactly): lowercase, every mark folded away — including
+    đ → d, which Unicode decomposition does not touch — and nothing kept but
+    letters and digits, so spaces, apostrophes, hyphens and the commas CVDICT
+    puts between alternative readings all vanish. Pinyin additionally folds the
+    ü spellings onto u (nu:4, nv3 and nǚ all become "nu") and drops tone digits;
+    Hán-Việt keeps its v, which is a letter there (việt → "viet")."""
+    decomposed = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
+    folded = "".join(c for c in decomposed if not unicodedata.combining(c))
+    key = "".join(c for c in folded if c.isalnum())
+    if v_as_u:
+        key = re.sub(r"\d", "", key.replace("v", "u"))
+    return key
+
+
+def hanviet_key_of(cell: str) -> str:
+    """The search key for an entry's Hán-Việt cell: one reading per character
+    (the first alternative), space-free, so "học tập" -> "hoctap"."""
+    if not cell:
+        return ""
+    return "".join(search_key(slot.split(",")[0].strip())
+                   for slot in cell.split(SEP))
+
+
+def load_phrases(frequencies: dict, known_words):
+    """Top PHRASES_PER_CHAR frequent multi-character words per character.
+
+    `known_words` is the set of multi-character simplified spellings present
+    in CVDICT: a word is only listed when the character box can show its
+    readings, so every listed word is a real dictionary entry. Returns
+    ({character: [word, ...]}, placements) in descending frequency."""
+    heaps = {}
+    placements = 0
+    for word, count in frequencies.items():
+        if len(word) < MIN_WORD_LENGTH or word not in known_words:
+            continue
+        placements += 1
+        for character in set(word):
+            heap = heaps.get(character)
+            if heap is None:
+                heaps[character] = [(count, word)]
+            elif len(heap) < PHRASES_PER_CHAR:
+                heappush(heap, (count, word))
+            elif (count, word) > heap[0]:
+                heappushpop(heap, (count, word))
     return ({character: [word for _, word in sorted(heap, reverse=True)]
              for character, heap in heaps.items()},
             placements)
@@ -316,7 +361,8 @@ def generate(u8_path: str, csv_path: str, freq_path: str, out_db: str) -> None:
 
     known_words = {simplified for _, simplified, _, _ in entries
                    if len(simplified) >= MIN_WORD_LENGTH}
-    phrases, placements = load_phrases(freq_path, known_words)
+    frequencies = load_frequencies(freq_path)
+    phrases, placements = load_phrases(frequencies, known_words)
 
     def phrases_for(simplified: str) -> str:
         # The list is a property of the character, so it rides every row whose
@@ -328,10 +374,23 @@ def generate(u8_path: str, csv_path: str, freq_path: str, out_db: str) -> None:
         return SEP.join(words) if words else ""
 
     # The Hán-Việt join runs on the numbered pinyin (hanviet.csv's key); the
-    # stored column is the diacritic display form the app shows verbatim.
-    rows = [(traditional, simplified, display_pinyin(pinyin), definition,
-             hanviet_of(traditional, pinyin, readings), phrases_for(simplified))
-            for traditional, simplified, pinyin, definition in entries]
+    # stored column is the diacritic display form the app shows verbatim, and
+    # the `pinyin_key` column is the toneless form typed pinyin matches.
+    rows = []
+    for traditional, simplified, pinyin, definition in entries:
+        display = display_pinyin(pinyin)
+        hanviet = hanviet_of(traditional, pinyin, readings)
+        rows.append((
+            traditional,
+            simplified,
+            display,
+            definition,
+            hanviet,
+            phrases_for(simplified),
+            search_key(display, v_as_u=True),
+            hanviet_key_of(hanviet),
+            frequencies.get(simplified, 0),
+        ))
 
     conn = sqlite3.connect(out_db)
     # Build-time pragmas only: the shipped file is opened read-only.
@@ -348,28 +407,41 @@ def generate(u8_path: str, csv_path: str, freq_path: str, out_db: str) -> None:
             pinyin TEXT NOT NULL,
             definition TEXT NOT NULL,
             hanviet TEXT NOT NULL,
-            phrases TEXT NOT NULL
+            phrases TEXT NOT NULL,
+            pinyin_key TEXT NOT NULL,
+            hanviet_key TEXT NOT NULL,
+            freq INTEGER NOT NULL
         );
         """
     )
     cursor.executemany(
         "INSERT INTO entries (traditional, simplified, pinyin, definition, "
-        "hanviet, phrases) VALUES (?, ?, ?, ?, ?, ?);", rows)
+        "hanviet, phrases, pinyin_key, hanviet_key, freq) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);", rows)
     # Indexes backing DictionaryDatabase's exact lookups and prefix range
-    # scans (entries(matching:) / entries(withPrefix:)).
+    # scans (entries(matching:) / entries(withPrefix:)), plus the two search
+    # keys typed pinyin / Hán-Việt resolve through
+    # (candidates(matching:kind:)).
     cursor.execute("CREATE INDEX idx_simplified ON entries(simplified);")
     cursor.execute("CREATE INDEX idx_traditional ON entries(traditional);")
+    cursor.execute("CREATE INDEX idx_pinyin_key ON entries(pinyin_key);")
+    cursor.execute("CREATE INDEX idx_hanviet_key ON entries(hanviet_key);")
     conn.commit()
     conn.close()
 
     with_readings = sum(1 for row in rows if row[4])
     with_phrases = sum(1 for row in rows if row[5])
+    with_hanviet_keys = sum(1 for row in rows if row[7])
+    with_freq = sum(1 for row in rows if row[8])
     print(f"inserted {len(rows)} entries ({skipped} CVDICT lines skipped).")
     print(f"  hanviet: {with_readings} rows carry readings "
           f"({empty_cells} no-reading CSV cells).")
     print(f"  phrases: {placements} word placements, {len(phrases)} characters, "
           f"{with_phrases} character rows.")
-    print(f"database saved as: '{out_db}'.")
+    print(f"  search keys: {len(rows)} pinyin keys, {with_hanviet_keys} Hán-Việt "
+          f"keys, {with_freq} rows with a corpus frequency.")
+    print(f"database saved as: '{out_db}' "
+          f"({os.path.getsize(out_db) / 1_048_576:.1f} MB).")
 
 
 if __name__ == "__main__":

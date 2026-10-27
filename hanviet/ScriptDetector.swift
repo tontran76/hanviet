@@ -3,8 +3,10 @@
 //  hanviet
 //
 //  Which script a piece of text is written in — simplified, traditional, both
-//  (mixed, e.g. 學發), or neither (a non-Chinese token like "abc"/"123"/an
-//  emoji). Text spelled identically in both scripts (你好) is `ambiguous`.
+//  (mixed, e.g. 學發), neither (a non-Chinese token like an emoji or Cyrillic)
+//  — or whether it is romanised input (pinyin / Hán-Việt: `xuexi`, `hoc tap`),
+//  which Look up turns into a sheet of candidate headwords (InputSearch).
+//  Text spelled identically in both scripts (你好) is `ambiguous`.
 //
 //  The app ships ONE recognition model that reads both scripts (see
 //  RecognitionModel), so there is no script switch to drive anymore: the text
@@ -24,11 +26,13 @@
 //    * a traditional-only character (發) is the mirror image;
 //    * a character that is identical in both scripts (中, 人) is left alone by
 //      both passes.
-//  Whitespace and punctuation are ignored (the Segmenter drops them too); any
-//  other non-Han token — latin, digits, symbols, emoji — makes the input
+//  Whitespace and punctuation are ignored (the Segmenter drops them too); ASCII
+//  letters spell romanised input (pinyin or Hán-Việt, tone digits allowed), and
+//  any other non-Han token — Cyrillic, kana, symbols, emoji — makes the input
 //  invalid. Mixing scripts in one input is fine: with one model reading both,
 //  drawing 学 then 發 is a normal flow, and the results screen labels each box
-//  with its own script.
+//  with its own script. Han mixed with Latin ("学xi") is not a query at all and
+//  stays invalid.
 //
 //  Pure Foundation — no UI types, host-compilable, exercised by
 //  scripts/script_detector_test.sh.
@@ -71,7 +75,8 @@ nonisolated enum InputScriptProblem: Equatable, Sendable {
     /// One-line explanation for the input box's hint.
     var message: String {
         switch self {
-        case .nonChinese: return "Only Chinese characters can be looked up"
+        case .nonChinese:
+            return "Only Chinese characters, pinyin or Hán-Việt can be looked up"
         }
     }
 }
@@ -90,11 +95,15 @@ nonisolated enum InputScript: Equatable, Sendable {
     /// Both scripts appear in the input (學發). Valid — one model reads both —
     /// but, like `.ambiguous`, it names no single script.
     case mixed
+    /// Latin letters: pinyin or Hán-Việt (`xuexi`, `xué xí`, `xue2xi2`,
+    /// `hoc tap`). Valid input, but it names no script — Look up opens the
+    /// candidate sheet instead of the dictionary results (see InputSearch).
+    case romanized
     /// A non-Chinese token — the Look up button stays off.
     case invalid(InputScriptProblem)
 
     /// The script this text is decisively written in, or nil when the input is
-    /// ambiguous, mixed, empty or invalid.
+    /// ambiguous, mixed, romanised, empty or invalid.
     var script: ChineseScript? {
         switch self {
         case .simplified: return .simplified
@@ -106,6 +115,12 @@ nonisolated enum InputScript: Equatable, Sendable {
     /// True while the input cannot be looked up (empty/invalid).
     var isInvalid: Bool {
         if case .invalid = self { return true }
+        return false
+    }
+
+    /// True when the input is romanised — pinyin or Hán-Việt — rather than Han.
+    var isRomanized: Bool {
+        if case .romanized = self { return true }
         return false
     }
 
@@ -147,10 +162,16 @@ nonisolated enum ScriptDetector {
         var sawSimplifiedOnly = false
         var sawTraditionalOnly = false
         var sawHan = false
+        var sawLetter = false
+        var sawDigit = false
 
         for character in text {
             if character.isWhitespace || character.isNewline { continue }
             guard Segmenter.isHan(character) else {
+                if isRomanizedCharacter(character) {
+                    if character.isLetter { sawLetter = true } else { sawDigit = true }
+                    continue
+                }
                 let category = character.unicodeScalars.first?
                     .properties.generalCategory ?? .unassigned
                 if ignorableCategories.contains(category) { continue }
@@ -164,13 +185,47 @@ nonisolated enum ScriptDetector {
             }
         }
 
-        if !sawHan { return .empty }
-        // Mixed is not an error: one model reads both scripts, so drawing 学
-        // then 發 (or pasting a cross-script quote) is a normal input.
-        if sawSimplifiedOnly && sawTraditionalOnly { return .mixed }
-        if sawTraditionalOnly { return .traditional }
-        if sawSimplifiedOnly { return .simplified }
-        return .ambiguous
+        if sawHan {
+            // Han mixed with Latin is a typo, not a query: "学xi" is neither a
+            // word to look up nor a pinyin string to search.
+            if sawLetter || sawDigit { return .invalid(.nonChinese) }
+            // Mixed is not an error: one model reads both scripts, so drawing
+            // 学 then 發 (or pasting a cross-script quote) is a normal input.
+            if sawSimplifiedOnly && sawTraditionalOnly { return .mixed }
+            if sawTraditionalOnly { return .traditional }
+            if sawSimplifiedOnly { return .simplified }
+            return .ambiguous
+        }
+        // Latin letters only: pinyin or Hán-Việt. Digits alone (a stray "123")
+        // stay invalid — they name nothing to search for.
+        if sawLetter { return .romanized }
+        if sawDigit { return .invalid(.nonChinese) }
+        return .empty
+    }
+
+    /// Characters that can spell a romanised query: ASCII letters and digits
+    /// (pinyin and Hán-Việt written plainly, tone digits included), plus the
+    /// Latin letters that carry the marks a user may type — xué xí, việt, đạo.
+    /// Separators (spaces, the apostrophe in Xi'an) are skipped earlier as
+    /// whitespace/punctuation, and any other script's letter (Cyrillic, kana…)
+    /// falls through to `.invalid`.
+    private static func isRomanizedCharacter(_ character: Character) -> Bool {
+        if character.isASCII { return character.isLetter || character.isNumber }
+        return character.unicodeScalars.allSatisfy(isLatinScalar)
+    }
+
+    /// The code-point ranges a romanised query may use: ASCII, Latin-1
+    /// Supplement + Latin Extended-A/B (é, ü, đ, ư…) and Latin Extended
+    /// Additional (the Vietnamese ạ ả ấ … block), with combining marks allowed
+    /// because a keyboard or paste may hand us decomposed text.
+    private static func isLatinScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0041...0x005A, 0x0061...0x007A, 0x0030...0x0039,
+             0x00C0...0x024F, 0x0300...0x036F, 0x1E00...0x1EFF:
+            return true
+        default:
+            return false
+        }
     }
 
     /// The script to segment and render `text` in: the script the text is

@@ -41,6 +41,7 @@ fi
 
 swiftc -O hanviet/Segmenter.swift \
   hanviet/ScriptDetector.swift \
+  hanviet/InputSearch.swift \
   hanviet/DictionaryDatabase.swift \
   hanviet/CharacterDataStore.swift \
   hanviet/LookupSession.swift tests/segmenter_test.swift -o "$OUT"

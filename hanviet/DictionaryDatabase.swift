@@ -66,7 +66,7 @@ nonisolated struct DictionaryDatabase: Sendable {
             let rows = fetch(
                 "SELECT id, traditional, simplified, pinyin, definition, "
                 + "hanviet FROM entries WHERE \(column) = ?",
-                bindings: [word])
+                bindings: [.text(word)])
             for row in rows where seen.insert(row.id).inserted {
                 result.append(row)
             }
@@ -91,7 +91,88 @@ nonisolated struct DictionaryDatabase: Sendable {
             + "hanviet FROM entries "
             + "WHERE traditional >= ? AND traditional < ? "
             + "LIMIT ?",
-            bindings: [prefix, upper, prefix, upper, String(limit)])
+            bindings: [.text(prefix), .text(upper), .text(prefix), .text(upper),
+                       .number(limit)])
+    }
+
+    // MARK: - Typed pinyin / Hán-Việt
+
+    /// Headwords whose pinyin (or Hán-Việt) search key starts with the typed
+    /// query's key — what the candidate sheet lists. One indexed range scan per
+    /// kind: every key starting with `key` lies in [key, key + HIGH), the same
+    /// trick `entries(withPrefix:)` uses.
+    ///
+    /// **Tones matter when they are typed.** A query carrying marks ("hải",
+    /// "hǎo", "học tập") is matched against the stored reading *with its marks
+    /// kept* — the same range trick over the display column with its separators
+    /// folded away — so "hải" can never surface hài/hại, and "hǎo" cannot
+    /// surface hào. An unmarked query ("hai") keeps the toneless match, which is
+    /// what makes it list every variant.
+    ///
+    /// Ordering: an exact key hit first (typing "xuexi" puts 学习 above
+    /// 学习班; a toned query puts the exactly-toned reading first), then corpus
+    /// frequency, then the shorter spelling, then id — the sheet is a picker, so
+    /// the headwords someone is likely to want come first. Candidates are
+    /// deduplicated by spelling (中 read "trung" and "trúng" is one choice to
+    /// make, not two) and headwords longer than the text box's 8-character cap
+    /// are skipped, since they could never be looked up.
+    func candidates(matching query: String, kind: InputKind,
+                    limit: Int = 40) -> [InputCandidate] {
+        guard InputSearch.isSearchable(query, kind: kind) else { return [] }
+        let key = InputSearch.key(for: query, kind: kind)
+        // The column comes from the closed `InputKind` enum — never from input.
+        let column = kind.keyColumn
+        let toned = InputSearch.isAccented(query)
+
+        var sql = "SELECT id, traditional, simplified, pinyin, definition, hanviet "
+            + "FROM entries "
+            + "WHERE \(column) >= ?1 AND \(column) < ?2 "
+            + "AND length(simplified) <= 8 "
+        var bindings: [Binding] = [.text(key), .text(key + "\u{10FFFF}")]
+        if toned {
+            let expression = Self.tonedExpression(for: kind)
+            let tonedKey = InputSearch.accentedKey(for: query)
+            sql += "AND \(expression) >= ?3 AND \(expression) < ?4 "
+            sql += "ORDER BY (\(expression) = ?3) DESC, (\(column) = ?1) DESC, "
+                + "freq DESC, length(simplified), id LIMIT ?5"
+            bindings += [.text(tonedKey), .text(tonedKey + "\u{10FFFF}"),
+                         .number(limit * 4)]
+        } else {
+            sql += "ORDER BY (\(column) = ?1) DESC, freq DESC, "
+                + "length(simplified), id LIMIT ?3"
+            bindings.append(.number(limit * 4))
+        }
+
+        var result: [InputCandidate] = []
+        var seen: Set<String> = []
+        walk(sql, bindings: bindings) { stmt in
+            guard result.count < limit else { return }
+            let simplified = columnText(stmt, 2)
+            guard seen.insert(simplified).inserted else { return }
+            result.append(InputCandidate(
+                id: sqlite3_column_int64(stmt, 0),
+                simplified: simplified,
+                traditional: columnText(stmt, 1),
+                pinyin: columnText(stmt, 3),
+                hanviet: listField(stmt, 5),
+                definition: columnText(stmt, 4),
+                kind: kind))
+        }
+        return result
+    }
+
+    /// The stored reading with its marks **kept** and its separators folded away
+    /// — the form a toned query is matched against. `pinyin` is space-joined
+    /// (and occasionally carries CVDICT's "-" and "," separators), `hanviet`
+    /// joins its syllables with U+001F. `lower()` is enough for case because the
+    /// only capitals in these columns are unaccented (the surname "Xiāng").
+    private static func tonedExpression(for kind: InputKind) -> String {
+        switch kind {
+        case .pinyin:
+            return "lower(replace(replace(replace(pinyin, ' ', ''), '-', ''), ',', ''))"
+        case .hanviet:
+            return "lower(replace(hanviet, char(31), ''))"
+        }
     }
 
     // MARK: - Frequent words
@@ -106,7 +187,7 @@ nonisolated struct DictionaryDatabase: Sendable {
         var words: [String] = []
         walk("SELECT phrases FROM entries WHERE simplified = ? "
              + "AND phrases != '' LIMIT 1",
-             bindings: [character]) { stmt in
+             bindings: [.text(character)]) { stmt in
             words = listField(stmt, 0)
         }
         return Array(words.prefix(limit))
@@ -119,7 +200,7 @@ nonisolated struct DictionaryDatabase: Sendable {
         let sql = "SELECT simplified FROM entries WHERE length(simplified) <= ? "
             + "UNION ALL "
             + "SELECT traditional FROM entries WHERE length(traditional) <= ?"
-        walk(sql, bindings: [String(maxLength), String(maxLength)]) { stmt in
+        walk(sql, bindings: [.number(maxLength), .number(maxLength)]) { stmt in
             if let text = sqlite3_column_text(stmt, 0) {
                 result.insert(String(cString: text))
             }
@@ -128,6 +209,14 @@ nonisolated struct DictionaryDatabase: Sendable {
     }
 
     // MARK: - Plumbing
+
+    /// A bound statement parameter. Numbers are bound as numbers: SQLite
+    /// compares a text-bound value against an INTEGER column (or a `LIMIT`)
+    /// by type, so numeric parameters need the numeric binding.
+    private enum Binding {
+        case text(String)
+        case number(Int)
+    }
 
     /// SQLITE_TRANSIENT tells SQLite to copy the bytes immediately, so the
     /// Swift string's buffer may go away as soon as bind returns.
@@ -148,7 +237,7 @@ nonisolated struct DictionaryDatabase: Sendable {
     /// Opens a throwaway read-only connection, runs `sql` with `bindings`,
     /// and hands every result row to `row`. Everything is finalized and the
     /// connection closed before returning — also on early exit.
-    private func walk(_ sql: String, bindings: [String], row: (OpaquePointer) -> Void) {
+    private func walk(_ sql: String, bindings: [Binding], row: (OpaquePointer) -> Void) {
         var db: OpaquePointer?
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
               let handle = db else {
@@ -168,14 +257,20 @@ nonisolated struct DictionaryDatabase: Sendable {
         defer { sqlite3_finalize(statement) }
 
         for (index, value) in bindings.enumerated() {
-            sqlite3_bind_text(statement, Int32(index + 1), value, -1, Self.transient)
+            let position = Int32(index + 1)
+            switch value {
+            case .text(let text):
+                sqlite3_bind_text(statement, position, text, -1, Self.transient)
+            case .number(let number):
+                sqlite3_bind_int64(statement, position, Int64(number))
+            }
         }
         while sqlite3_step(statement) == SQLITE_ROW {
             row(statement)
         }
     }
 
-    private func fetch(_ sql: String, bindings: [String]) -> [DictEntry] {
+    private func fetch(_ sql: String, bindings: [Binding]) -> [DictEntry] {
         var rows: [DictEntry] = []
         walk(sql, bindings: bindings) { stmt in
             rows.append(DictEntry(

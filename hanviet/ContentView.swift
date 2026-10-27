@@ -46,6 +46,13 @@ final class RecognitionModel: ObservableObject {
     /// card per segmented word) a reasonable width — see LookupResultView.
     static let maxInputCharacters = 8
 
+    /// Hard cap on romanised input (pinyin / Hán-Việt). Every character here is
+    /// a keystroke, not a word character, so the Han cap would clip "zhongguo"
+    /// or "trung quoc"; 24 fits the longest headword's reading with room to
+    /// spare. The chosen candidate is Han text, so the 8-character cap applies
+    /// again from the moment it lands in the box.
+    static let maxRomanizedCharacters = 24
+
     /// The idle status prompt — the single place the default
     /// "Draw a Chinese character" string is assembled. Reused by the initial
     /// value, `init`, and `setCandidates` (when it installs an empty row), so
@@ -70,6 +77,11 @@ final class RecognitionModel: ObservableObject {
     /// Set when a lookup completes; ContentView presents it as the dictionary
     /// results screen (full-screen cover).
     @Published var lookupSession: LookupSession?
+
+    /// Set when Look up ran on romanised input (pinyin / Hán-Việt);
+    /// ContentView presents it as the candidate sheet. Empty sections are
+    /// dropped, so at least one of the two lists is non-empty.
+    @Published var candidateRequest: InputCandidateRequest?
 
     /// The last 50 successful lookups, recorded by `lookup()` and shown on
     /// the settings screen (`SettingsView` observes this store directly).
@@ -192,15 +204,18 @@ final class RecognitionModel: ObservableObject {
         refreshInputScript()
     }
 
-    /// Caps the text box at `maxInputCharacters` after *any* edit
-    /// (candidate taps are capped inside `select`, so this mainly catches
-    /// typing and pasting). Truncation drops the re-selection bookkeeping
-    /// because the offsets it stores may no longer line up.
+    /// Caps the text box at the applicable limit after *any* edit (candidate taps
+    /// are capped inside `select`, so this mainly catches typing and pasting).
+    /// Truncation drops the re-selection bookkeeping because the offsets it
+    /// stores may no longer line up.
     func enforceInputLimit() {
-        guard typedText.count > Self.maxInputCharacters else { return }
-        typedText = String(typedText.prefix(Self.maxInputCharacters))
+        let limit = ScriptDetector.classify(typedText).isRomanized
+            ? Self.maxRomanizedCharacters
+            : Self.maxInputCharacters
+        guard typedText.count > limit else { return }
+        typedText = String(typedText.prefix(limit))
         lastSelection = nil
-        status = "Input capped at \(Self.maxInputCharacters) characters"
+        status = "Input capped at \(limit) characters"
     }
 
     /// Reclassifies the text box. Runs after every edit — including the ones
@@ -217,18 +232,35 @@ final class RecognitionModel: ObservableObject {
         !isLookingUp && inputScript.isLookupable
     }
 
-    /// Why the current input cannot be looked up, for the hint under the text
-    /// box; nil when there is nothing to say.
+    /// Why the current input cannot be looked up — or what Look up will do with
+    /// it — for the hint under the text box; nil when there is nothing to say.
     var inputHint: String? {
-        inputScript.problem?.message
+        if inputScript.isRomanized {
+            return "Pinyin or Hán-Việt — Look up for candidates"
+        }
+        return inputScript.problem?.message
+    }
+
+    /// The input cap that applies to what is typed: Han text keeps the
+    /// 8-character word cap (the results screen's card row), romanised text gets
+    /// the larger keystroke budget.
+    var inputLimit: Int {
+        ScriptDetector.classify(typedText).isRomanized
+            ? Self.maxRomanizedCharacters
+            : Self.maxInputCharacters
     }
 
     /// Splits the text box into word cards and resolves them against CVDICT,
     /// then publishes the results screen. Segmentation (NLTokenizer) and all
     /// SQLite work run on the background queue — the main actor only ever
     /// receives the finished session.
+    ///
+    /// Romanised input takes a different road: pinyin / Hán-Việt cannot be
+    /// segmented or looked up as words, so it becomes a *sheet of candidates*
+    /// (`lookupCandidates`) and only the candidate the user picks turns into a
+    /// normal lookup.
     func lookup() {
-        let text = String(typedText.prefix(Self.maxInputCharacters))
+        let text = String(typedText.prefix(inputLimit))
         guard !text.isEmpty else {
             status = "Draw or type characters first"
             return
@@ -236,6 +268,10 @@ final class RecognitionModel: ObservableObject {
         guard !isLookingUp else { return }
         guard let path = Bundle.main.path(forResource: "dictionary", ofType: "db") else {
             status = "Dictionary missing — run scripts/fetch_dictionary.sh"
+            return
+        }
+        if ScriptDetector.classify(text).isRomanized {
+            lookupCandidates(for: text, databasePath: path)
             return
         }
 
@@ -277,6 +313,49 @@ final class RecognitionModel: ObservableObject {
                     // settings screen's history lists (newest first, capped).
                     self.history.record(text: text, script: target)
                 }
+            }
+        }
+    }
+
+    /// Romanised input: find the headwords whose pinyin *or* Hán-Việt reading
+    /// starts with what was typed, and publish them for the candidate sheet.
+    ///
+    /// *Which* of the two is searched comes from the marks typed
+    /// (`InputSearch.romanization`): "hải" is unambiguously Vietnamese — the
+    /// hook-above mark does not exist in pinyin — so only the Hán-Việt list is
+    /// fetched, and the pinyin swarm for "hai" never appears; "hǎo" is pinyin
+    /// only, while an unmarked "hai" or "hoc tap" searches both. When the query
+    /// is toned the match keeps the tones (DictionaryDatabase.candidates), so
+    /// "hải" lists 海 and not hài/hại.
+    ///
+    /// Runs off the main actor like every other query; the sheet is presented
+    /// when the lists land.
+    private func lookupCandidates(for text: String, databasePath: String) {
+        let previousStatus = status
+        isLookingUp = true
+        status = "Looking up…"
+        let database = DictionaryDatabase(path: databasePath)
+        let romanization = InputSearch.romanization(for: text)
+        queue.async { [weak self] in
+            let kinds = romanization.kinds
+            let pinyin = kinds.contains(.pinyin)
+                ? database.candidates(matching: text, kind: .pinyin) : []
+            let hanviet = kinds.contains(.hanviet)
+                ? database.candidates(matching: text, kind: .hanviet) : []
+            #if DEBUG
+            NSLog("[HCCR-INPUT] text=%@ kind=%@ toned=%@ pinyin=%d hanviet=%d",
+                  text, romanization.label,
+                  InputSearch.isAccented(text) ? "yes" : "no",
+                  pinyin.count, hanviet.count)
+            #endif
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isLookingUp = false
+                self.status = previousStatus
+                self.candidateRequest = InputCandidateRequest(
+                    query: text,
+                    pinyin: pinyin,
+                    hanviet: hanviet)
             }
         }
     }
@@ -664,7 +743,10 @@ final class RecognitionModel: ObservableObject {
         check("mixed is lookupable", text: "学發",
               input: .mixed, target: .traditional, lookupable: true)
         // Non-Chinese cannot be looked up; it names no script either.
-        check("latin blocks lookup", text: "abc",
+        check("latin is romanised input", text: "abc",
+              input: .romanized, target: .traditional, lookupable: true)
+        // Han mixed with Latin is a typo, not a query.
+        check("cjk+latin is invalid", text: "学xi",
               input: .invalid(.nonChinese), target: .traditional, lookupable: false)
         // Empty — and punctuation/whitespace only — is not lookupable.
         check("empty", text: "",
@@ -673,7 +755,8 @@ final class RecognitionModel: ObservableObject {
               input: .empty, target: .traditional, lookupable: false)
 
         // The hint under the text box explains the non-Chinese case — and only
-        // it; mixed input has nothing to explain.
+        // it; mixed input has nothing to explain. Romanised input gets the
+        // "Look up for candidates" line instead of an error.
         textFieldDidChange("学發")
         if let hint = inputHint {
             failures += 1
@@ -681,12 +764,20 @@ final class RecognitionModel: ObservableObject {
         } else {
             NSLog("[HCCR-DETECT] hint for mixed input -> PASS (none)")
         }
-        textFieldDidChange("abc")
+        textFieldDidChange("学xi")
         if let hint = inputHint {
-            NSLog("[HCCR-DETECT] hint for latin input -> PASS (\"%@\")", hint)
+            NSLog("[HCCR-DETECT] hint for cjk+latin input -> PASS (\"%@\")", hint)
         } else {
             failures += 1
-            NSLog("[HCCR-DETECT] hint for latin input -> FAIL (nil)")
+            NSLog("[HCCR-DETECT] hint for cjk+latin input -> FAIL (nil)")
+        }
+        textFieldDidChange("xuexi")
+        if let hint = inputHint, inputScript == .romanized, canLookup {
+            NSLog("[HCCR-DETECT] hint for romanised input -> PASS (\"%@\")", hint)
+        } else {
+            failures += 1
+            NSLog("[HCCR-DETECT] hint for romanised input -> FAIL (input=%@ hint=%@)",
+                  "\(inputScript)", inputHint ?? "nil")
         }
         textFieldDidChange("学习")
         if let hint = inputHint {
@@ -728,6 +819,31 @@ final class RecognitionModel: ObservableObject {
         textFieldDidChange("学a")
         NSLog("[HCCR-DETECT] hint demo text=%@ canLookup=%@ hint=%@",
               typedText, canLookup ? "yes" : "no", inputHint ?? "-")
+    }
+
+    // MARK: - DEBUG self-test (launch argument "-HCCRInputTest")
+
+    static let inputTestArgument = "-HCCRInputTest"
+
+    /// Types a Hán-Việt reading and runs Look up, so the romanised candidate
+    /// sheet can be captured from simctl (which cannot type). Also logs which
+    /// romanisation a handful of sample queries resolve to, scrape the console
+    /// for "[HCCR-INPUT]". Use with:
+    ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRInputTest
+    func runAutomatedInputTest() {
+        // Sample classification, so a scripted run shows the routing rule.
+        for sample in ["xuexi", "hǎo", "hǎi", "hải", "học tập", "hai", "đạo"] {
+            NSLog("[HCCR-INPUT] sample=%@ kind=%@ toned=%@",
+                  sample,
+                  InputSearch.romanization(for: sample).label,
+                  InputSearch.isAccented(sample) ? "yes" : "no")
+        }
+        // The reported case: "hải" is Vietnamese, so the sheet must show only
+        // the Hán-Việt section, match to the tones, and open on 海.
+        textFieldDidChange("hải")
+        NSLog("[HCCR-INPUT] hook text=%@ script=%@ canLookup=%@",
+              typedText, "\(inputScript)", canLookup ? "yes" : "no")
+        lookup()
     }
 
     // MARK: - DEBUG self-test (launch argument "-HCCRALookupTest")
@@ -863,6 +979,19 @@ struct ContentView: View {
         .fullScreenCover(item: $model.lookupSession) { session in
             LookupResultView(session: session)
         }
+        // Romanised input: a sheet of candidate headwords. Picking one closes
+        // the sheet, writes its spelling into the text box and runs the normal
+        // lookup — so the results screen, history and everything below it stay
+        // exactly as they were.
+        .sheet(item: $model.candidateRequest,
+               onDismiss: { model.candidateRequest = nil }) { request in
+            InputCandidatesSheet(request: request,
+                                 target: model.targetScript) { candidate in
+                model.candidateRequest = nil
+                model.textFieldDidChange(candidate.spelling(in: model.targetScript))
+                model.lookup()
+            }
+        }
         // Settings: lookup history, diagnostics.
         .sheet(isPresented: $showSettings) {
             SettingsView(
@@ -917,6 +1046,12 @@ struct ContentView: View {
                 // headword and the simplified one the alternate.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     model.runAutomatedTraditionalLookupTest()
+                }
+            } else if arguments.contains(RecognitionModel.inputTestArgument) {
+                // Romanised input: pinyin in the box, Look up, candidate sheet
+                // (scrape the console for "[HCCR-INPUT]").
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    model.runAutomatedInputTest()
                 }
             } else if arguments.contains(RecognitionModel.detectHintTestArgument) {
                 // Leave a mixed-script input on screen for a scripted
@@ -975,7 +1110,11 @@ struct ContentView: View {
     private var inputHintView: some View {
         Text(model.inputHint ?? " ")
             .font(.caption)
-            .foregroundStyle(model.inputHint == nil ? .clear : Color.orange)
+            // Orange marks a problem; the romanised hint is guidance, not an
+            // error — Look up works, it just opens a different screen.
+            .foregroundStyle(model.inputHint == nil ? .clear
+                             : (model.inputScript.problem == nil ? Color.secondary
+                                                                 : Color.orange))
             .lineLimit(1)
             .frame(maxWidth: 520, alignment: .leading)
             .accessibilityHidden(model.inputHint == nil)
@@ -1042,15 +1181,16 @@ struct ContentView: View {
                 .accessibilityLabel("Clear text")
             }
 
-            // Input budget — the lookup screen shows one card per word, so
-            // the text box (and with it the card row) is capped at 8.
-            Text("\(model.typedText.count)/\(RecognitionModel.maxInputCharacters)")
+            // Input budget — the lookup screen shows one card per word, so Han
+            // input is capped at 8; romanised input gets the larger keystroke
+            // budget (`inputLimit`).
+            Text("\(model.typedText.count)/\(model.inputLimit)")
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(
-                    model.typedText.count >= RecognitionModel.maxInputCharacters
+                    model.typedText.count >= model.inputLimit
                         ? Color.orange : Color.secondary)
                 .accessibilityLabel(
-                    "\(model.typedText.count) of \(RecognitionModel.maxInputCharacters) characters")
+                    "\(model.typedText.count) of \(model.inputLimit) characters")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)

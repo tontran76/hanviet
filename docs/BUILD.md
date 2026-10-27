@@ -29,11 +29,14 @@ hanviet/
 │   ├── LookupSession.swift         # cards + matches + readings + frequent words
 │   │                                #   + structure (each card carries its own script)
 │   ├── LookupResultView.swift      # Layer 1: dictionary results screen
+│   ├── InputSearch.swift           # typed pinyin / Hán-Việt -> candidates
+│   ├── InputCandidatesSheet.swift  # Layer 1: the candidate picker sheet
 │   ├── LookupHistory.swift         # last 50 lookups (UserDefaults, host-tested)
 │   ├── SettingsView.swift          # Layer 1: settings sheet (history + diagnostics)
 │   ├── Dictionary/
-│   │   └── dictionary.db           # CVDICT + Hán-Việt + word freq (17 MB,
-│   │                                #   committed, see 3.7 and 3.9)
+│   │   └── dictionary.db           # CVDICT + Hán-Việt + word freq + search
+│   │                                #   keys (24 MB, committed, see 3.7, 3.9,
+│   │                                #   and 3.12)
 │   ├── StrokeData/
 │   │   └── stroke_data.db          # stroke order (37 MB, committed, see 3.8)
 │   ├── CharacterData/
@@ -64,6 +67,7 @@ hanviet/
 ├── scripts/lookup_history_test.sh  # host-side lookup history store test
 ├── scripts/stroke_data_test.sh     # bundled stroke database test (host)
 ├── scripts/character_data_test.sh  # bundled character database + store (host)
+├── scripts/input_search_test.sh    # typed pinyin / Hán-Việt search (host)
 └── tests/engine_smoke.cpp
 ```
 
@@ -682,6 +686,93 @@ scripts/fetch_character_data.sh --update   # re-download + rebuild
   `scripts/segmenter_test.sh` additionally asserts the session-level wiring
   (好's character box carries radical 女 nữ and parts 女子).
 
+### 3.12 Typed pinyin / Hán-Việt (the candidate sheet)
+
+The text box takes romanised input as well as Han characters: typing `xuexi`,
+`xué xí`, `xue2xi2` or `hoc tap` and tapping **Look up** opens a sheet of
+candidate headwords instead of the dictionary screen. Picking one writes its
+spelling into the box and runs the ordinary lookup, so the results screen,
+history, segmentation and every rule on this page stay exactly as they were.
+
+**Routing** (`ScriptDetector`): `InputScript` gained `.romanized` — Latin
+letters, tone digits, spaces and the apostrophe, accepted with or without tone
+marks (the range test in `isLatinScalar` allows Latin-1/Extended-A/B and the
+Vietnamese block, so `xué xí` and `đạo` count). `.romanized` is lookupable and
+names no script, so the sticky fallback still decides which spelling the sheet
+leads with. Han mixed with Latin (`学xi`) stays `.invalid(.nonChinese)` — it is
+neither a word nor a reading. The input cap is mode-dependent
+(`RecognitionModel.inputLimit`): **8** characters for Han (the results card row)
+and **24** for romanised text, which is keystrokes rather than word characters.
+
+**Search keys** (`scripts/gen_sqlite.py` → `entries`, mirrored by
+`InputSearch.key(for:kind:)` — keep the two in step):
+
+| column | rule | example |
+|---|---|---|
+| `pinyin_key` | lowercase, marks and tone digits folded away, only letters/digits kept, ü spellings (`u:`, `v`, `ǚ`) all → `u` | `xué xí` → `xuexi`, `nv3` → `nu` |
+| `hanviet_key` | the same folding (incl. `đ` → `d`, which NFD does not decompose), **v kept** — a letter in Vietnamese — first reading per syllable | `học tập` → `hoctap`, `việt` → `viet`, `đạo` → `dao` |
+| `freq` | corpus count of the headword (BCC multi-domain list, 79,946 rows have one) | `学习` 154,633 |
+
+Both keys are indexed (`idx_pinyin_key`, `idx_hanviet_key`) and queried as a
+range — `key >= q AND key < q + "\u{10FFFF}"` — so a lookup is an index seek,
+not a scan. Cost: `dictionary.db` 17 MB → **24 MB** (25.1 MB on disk).
+
+**Query** (`DictionaryDatabase.candidates(matching:kind:limit:)`): order by
+*exact key hit first*, then `freq` desc, then shorter spelling, then id — typing
+`xuexi` opens on 学习 rather than 学习班, and `yi` on 一 rather than a rare
+character. Results are deduplicated **by spelling** (中 read `trung` and `trúng`
+is one choice to make; the reading shown is the best-ranked one), headwords
+longer than the 8-character box cap are skipped, and the list is capped at 40
+per kind. Queries shorter than `InputSearch.minimumLength` (2) are not searched.
+
+**Tones are honoured when they are typed.** A query carrying marks (`hải`,
+`hǎo`, `học tập`) is matched against the stored reading *with its marks kept* —
+the same range trick over the display column with its separators folded away
+(`lower(replace(pinyin,' ',''))`, `lower(replace(hanviet, char(31), ''))`), so
+`hải` lists 海 and its compounds but never hài/hại, and `hǎo` never surfaces
+hào. An unmarked query (`hai`, `hao`) keeps the toneless match, which is what
+makes it list every variant — `hai` includes 鞋 (hài) and 害 (hại). Exact-toned
+hits sort above the rest.
+
+**Which romanisation is searched** comes from the marks
+(`InputSearch.romanization(for:)`), so a Vietnamese query is not buried under
+pinyin hits:
+
+| typed | verdict | why |
+|---|---|---|
+| `hải`, `học`, `đạo`, `việt` | **Hán-Việt only** | hook above (ả), dot below (ạ), tilde (ã), đ, ơ/ư, â/ê/ô, ă — marks or letters pinyin does not use |
+| `hǎo`, `nǚ`, `lǜ` | **Pinyin only** | caron (ǎ), diaeresis (ü), macron (ā) |
+| `xuexi`, `hai`, `hoc tap`, `xué` | **both** | no marks, or only the acute/grave the two systems share |
+
+`hải` therefore opens a Hán-Việt-only sheet (40 readings, led by 海) instead of a
+wall of pinyin matches for "hai"; `hǎi` opens the pinyin one. A query carrying
+marks from both systems stays `both` — nothing typed is silently dropped.
+
+**The sheet** (`InputCandidatesSheet`): `Look up` on romanised input sets
+`RecognitionModel.candidateRequest`; the sheet lists the romanisations it was
+given in sections and only the kinds that matched get one. Each row shows the
+spelling in the session's script (`学习`/`學習`), `xué xí · học tập`, the start of
+the definition and the other script's spelling dimmed. Tapping a row closes the
+sheet, fills the box and looks the word up; Done closes it unchanged. An empty
+result shows "No matches" with the query quoted.
+
+Known limits, all intended: an *unmarked* reading cannot pick a tone
+(`mǎ`/`má` share the key, so 吗 the most frequent wins the top spot — type the
+tone to narrow it); the 4,228 entries with no Hán-Việt reading cannot be found
+by Hán-Việt; accented capitals inside a stored reading (`Ả`) are not case-folded
+by SQLite's ASCII-only `lower()`, which affects a handful of rare entries; and
+the sheet is a picker, not a typo-tolerant search — there is no fuzzy matching.
+
+Verified by `scripts/input_search_test.sh` (key normalisation + real queries:
+`xuexi` → 学习, `ma` → 吗, `yi` → 一, `hoc tap` → 学习, `trung` → 中, `việt` →
+越, `đ`/`v`/tone-digit handling, dedupe, cap, empty sections, the
+pinyin/Hán-Việt/both detection, and tone-preserving matching — `hải` lists only
+`hải…`, `hǎo` only `hǎo…`, while `hai`/`hao` still list every variant),
+`scripts/script_detector_test.sh` (`.romanized`, mixed input, scripts other than
+Latin stay invalid) and `scripts/segmenter_test.sh` (the untouched dictionary
+paths). `-HCCRInputTest` logs the detection for a set of sample queries, types
+`hải`, runs Look up and logs `[HCCR-INPUT]` for scripted screenshots.
+
 ## 4. Optional CMake equivalent
 
 CMake is only needed if you build the native core as a separate static library
@@ -718,7 +809,17 @@ scripts/script_detector_test.sh   # simplified/traditional input detector (host)
 scripts/lookup_history_test.sh    # lookup history store behind settings (host)
 scripts/stroke_data_test.sh       # bundled stroke database contents (host)
 scripts/character_data_test.sh    # bundled radical/part database + store (host)
+scripts/input_search_test.sh      # typed pinyin / Hán-Việt candidate search (host)
 ```
+
+`scripts/input_search_test.sh` compiles the production `InputSearch.swift` and
+`DictionaryDatabase.swift` unchanged and pins the romanised-input search
+(section 3.12): the key normalisation the build applies (`xué xí` → `xuexi`,
+`xue2xi2` → `xuexi`, `nv3` → `nu`, `đạo` → `dao`, `việt` → `viet`, apostrophes
+and hyphens dropped) and the real queries — `xuexi` → 学习 first, `ma` → 吗,
+`yi` → 一 (corpus frequency beating dictionary order), `hoc tap` → 学习,
+`trung` → 中, `việt` → 越 — plus dedupe by spelling, the 40-row cap, the
+8-character headword limit, the two-letter minimum and empty sections.
 
 `scripts/character_data_test.sh` checks `hanviet/CharacterData/character_data.db`
 (section 3.11): the schema, the row count, that no component cell can hold a
