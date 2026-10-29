@@ -843,6 +843,7 @@ CMake step is required to build or run hanviet.
 ## 5. Validation
 
 ```bash
+scripts/test_all.sh [--sim]       # every suite below in one command
 scripts/native_smoke.sh           # Layer 3 + the real model end-to-end (host)
 scripts/stroke_collector_test.sh  # stroke separation + raster pen rule (host)
 scripts/segmenter_test.sh         # segmentation + pinyin + CVDICT queries (host)
@@ -852,6 +853,27 @@ scripts/stroke_data_test.sh       # bundled stroke database contents (host)
 scripts/character_data_test.sh    # bundled radical/part database + store (host)
 scripts/input_search_test.sh      # typed pinyin / Hán-Việt candidate search (host)
 ```
+
+There is no XCTest target: every suite is a host binary that compiles the
+production sources and asserts on them, so the whole set runs in ~10 s without
+a simulator. `scripts/test_all.sh` runs the eight of them in order and prints
+one `PASS` / `FAIL` line each (per-suite output in
+`/tmp/hanviet_tests/<suite>.log`, the tail of a failing one echoed, non-zero
+exit if anything failed). `--sim` adds the six DEBUG launch-argument checks —
+it builds and installs the app first, on the booted simulator (booting the
+first available iPhone when none is running; `SIM_DEVICE=<name|UDID>` picks
+another), then waits for each hook's `[HCCR-…] -> PASS` line with
+`SIM_TIMEOUT` (default 60 s) per check:
+
+```bash
+scripts/test_all.sh --list          # the 8 host suites + 6 simulator checks
+scripts/test_all.sh input_search    # one host suite
+scripts/test_all.sh sim_input       # one simulator check (implies --sim)
+scripts/test_all.sh --sim           # everything, ~40 s including the build
+```
+
+It also repairs the stale build database from §6 before installing, so a
+`BUILD SUCCEEDED` that compiled nothing cannot pass silently.
 
 `scripts/input_search_test.sh` compiles the production `InputSearch.swift` and
 `DictionaryDatabase.swift` unchanged and pins the romanised-input search
@@ -968,5 +990,23 @@ Then in Xcode pick an iOS Simulator destination (e.g. **iPhone 18 Pro**) in the
 scheme toolbar before ⌘R / ⌘B. Building for `platform=macOS` now fails fast
 with "My Mac's macOS platform doesn't match hanviet.app's supported platforms"
 instead of a misleading header error.
+
+**`BUILD SUCCEEDED` but the app did not change**
+xcodebuild's incremental database can go stale: the build reports success while
+compiling nothing (`grep SwiftCompile` on the log finds no lines) and
+`simctl install` then keeps reinstalling the previous binary, which reads as
+"my code change did nothing". Drop the database and rebuild:
+
+```bash
+rm -rf ~/Library/Developer/Xcode/DerivedData/hanviet-*/Build/Intermediates.noindex/XCBuildData
+```
+
+`scripts/test_all.sh --sim` detects this case on its own (a source newer than
+`hanviet.app/hanviet.debug.dylib` with no compile steps in the log) and forces
+the rebuild.
+
+**Grepping the app binary finds nothing you just added**
+Debug builds keep the compiled code in `hanviet.app/hanviet.debug.dylib`; the
+`hanviet.app/hanviet` executable is a ~72 KB launcher. Search the `.dylib`.
 
 
