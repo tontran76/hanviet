@@ -122,7 +122,8 @@ nonisolated struct DictionaryDatabase: Sendable {
         let key = InputSearch.key(for: query, kind: kind)
         // The column comes from the closed `InputKind` enum — never from input.
         let column = kind.keyColumn
-        let toned = InputSearch.isAccented(query)
+        let expression = Self.tonedExpression(for: kind)
+        let toned = InputSearch.isToned(query, kind: kind)
 
         var sql = "SELECT id, traditional, simplified, pinyin, definition, hanviet "
             + "FROM entries "
@@ -130,13 +131,21 @@ nonisolated struct DictionaryDatabase: Sendable {
             + "AND length(simplified) <= 8 "
         var bindings: [Binding] = [.text(key), .text(key + "\u{10FFFF}")]
         if toned {
-            let expression = Self.tonedExpression(for: kind)
-            let tonedKey = InputSearch.accentedKey(for: query)
+            // Tones were typed: keep only the readings that match them.
+            let tonedKey = InputSearch.tonedKey(for: query, kind: kind)
             sql += "AND \(expression) >= ?3 AND \(expression) < ?4 "
             sql += "ORDER BY (\(expression) = ?3) DESC, (\(column) = ?1) DESC, "
                 + "freq DESC, length(simplified), id LIMIT ?5"
             bindings += [.text(tonedKey), .text(tonedKey + "\u{10FFFF}"),
                          .number(limit * 4)]
+        } else if kind == .hanviet {
+            // Hán-Việt is tone-specific even without marks: an unmarked syllable
+            // *is* the level (ngang) tone, so "phong" leads with 风 and 封 — the
+            // readings spelled exactly so — before phóng/phòng. Nothing is
+            // filtered: the other tones still follow, ranked by frequency.
+            sql += "ORDER BY (\(expression) = ?1) DESC, freq DESC, "
+                + "length(simplified), id LIMIT ?3"
+            bindings.append(.number(limit * 4))
         } else {
             sql += "ORDER BY (\(column) = ?1) DESC, freq DESC, "
                 + "length(simplified), id LIMIT ?3"

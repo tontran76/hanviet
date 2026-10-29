@@ -54,11 +54,11 @@ final class RecognitionModel: ObservableObject {
     static let maxRomanizedCharacters = 24
 
     /// The idle status prompt — the single place the default
-    /// "Draw a Chinese character" string is assembled. Reused by the initial
+    /// prompt string is assembled. Reused by the initial
     /// value, `init`, and `setCandidates` (when it installs an empty row), so
     /// every empty-canvas state reads the same way. One model reads both
     /// scripts, so the prompt no longer names one.
-    static let drawPrompt = "Draw a Chinese character"
+    static let drawPrompt = "Draw a character and select a match"
 
     @Published var collector = StrokeCollector()
     @Published var candidates: [Candidate] = []
@@ -132,11 +132,18 @@ final class RecognitionModel: ObservableObject {
                                           ofType: "db") else { return nil }
         return CharacterDataStore(path: path)
     }()
+    /// True until the handwriting model has finished loading — the app shows a
+    /// spinner for this window (a cold launch spends a few seconds reading the
+    /// 14 MB INT8 weights and the charset).
+    @Published private(set) var isStartingUp = true
+    /// The idle prompt shown once the model is ready.
+    static let loadingStatus = "Loading handwriting model…"
+
     /// The single recognition engine — one model reads both simplified and
     /// traditional glyph shapes (`model.ncnn.*` + `charset.json`, see
     /// scripts/fetch_model.sh), so there is nothing script-specific to select
-    /// between anymore.
-    private let engine: HandwrittenEngineWrapper?
+    /// between anymore. Loaded in the background by `loadEngine()`.
+    private var engine: HandwrittenEngineWrapper?
 
     /// Monotonic id of the most recently issued recognition. `recognizeSettled`
     /// stamps each pass and `apply` drops any result that is not the latest, so
@@ -144,11 +151,54 @@ final class RecognitionModel: ObservableObject {
     private var recognitionGeneration = 0
 
     init() {
-        engine = Self.makeEngine()
-        if engine == nil {
-            status = "Model assets missing from app bundle"
-        } else {
-            status = Self.drawPrompt
+        status = Self.loadingStatus
+        loadEngine()
+    }
+
+    /// Reads the model on the inference queue instead of in `init`. Building
+    /// the engine on the main actor blocked the first frame for seconds on a
+    /// cold launch — the app sat on a blank screen with no way to tell whether
+    /// it was working. The spinner (`StartupView`) covers the load, and the
+    /// engine lands on the same serial queue that later runs inference, so it
+    /// is never touched from two threads.
+    private func loadEngine() {
+        isStartingUp = true
+        queue.async { [weak self] in
+            #if DEBUG
+            // `-HCCRStartupDelay` holds the load for a few seconds so the
+            // startup screen can be captured from simctl — on a warm simulator
+            // it is normally gone before a screenshot can be taken.
+            if ProcessInfo.processInfo.arguments.contains("-HCCRStartupDelay") {
+                Thread.sleep(forTimeInterval: 6)
+            }
+            #endif
+            let loaded = Self.makeEngine()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.engine = loaded
+                self.isStartingUp = false
+                if loaded == nil {
+                    self.status = "Model assets missing from app bundle"
+                } else if self.status == Self.loadingStatus {
+                    self.status = Self.drawPrompt
+                }
+                #if DEBUG
+                NSLog("[HCCR] startup complete (engine=%@)", loaded == nil ? "no" : "yes")
+                #endif
+                // Ink drawn before the model was ready (only possible if the
+                // spinner was bypassed) is recognized now rather than dropped.
+                if loaded != nil, !self.collector.strokes.isEmpty {
+                    self.recognizeSettled()
+                }
+            }
+        }
+    }
+
+    /// Waits for the model. Used by the DEBUG hooks, which need a working
+    /// engine and used to rely on it loading synchronously in `init`.
+    func waitUntilReady() async {
+        while isStartingUp {
+            try? await Task.sleep(nanoseconds: 50_000_000)
         }
     }
 
@@ -236,7 +286,7 @@ final class RecognitionModel: ObservableObject {
     /// it — for the hint under the text box; nil when there is nothing to say.
     var inputHint: String? {
         if inputScript.isRomanized {
-            return "Pinyin or Hán-Việt — Look up for candidates"
+            return "Enter Pinyin or Hán-Việt"
         }
         return inputScript.problem?.message
     }
@@ -345,7 +395,7 @@ final class RecognitionModel: ObservableObject {
             #if DEBUG
             NSLog("[HCCR-INPUT] text=%@ kind=%@ toned=%@ pinyin=%d hanviet=%d",
                   text, romanization.label,
-                  InputSearch.isAccented(text) ? "yes" : "no",
+                  InputSearch.isToned(text, kind: .pinyin) ? "yes" : "no",
                   pinyin.count, hanviet.count)
             #endif
             Task { @MainActor [weak self] in
@@ -825,22 +875,31 @@ final class RecognitionModel: ObservableObject {
 
     static let inputTestArgument = "-HCCRInputTest"
 
-    /// Types a Hán-Việt reading and runs Look up, so the romanised candidate
+    /// Types a toned pinyin query and runs Look up, so the romanised candidate
     /// sheet can be captured from simctl (which cannot type). Also logs which
     /// romanisation a handful of sample queries resolve to, scrape the console
     /// for "[HCCR-INPUT]". Use with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRInputTest
+    /// An optional query may follow the flag, which is how a screenshot of
+    /// another case is scripted without editing this file:
+    ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRInputTest phong
     func runAutomatedInputTest() {
         // Sample classification, so a scripted run shows the routing rule.
-        for sample in ["xuexi", "hǎo", "hǎi", "hải", "học tập", "hai", "đạo"] {
+        for sample in ["xuexi", "hǎo", "hǎi", "hải", "học tập", "hai",
+                       "đạo", "guan4li4", "guanli", "phong"] {
             NSLog("[HCCR-INPUT] sample=%@ kind=%@ toned=%@",
                   sample,
                   InputSearch.romanization(for: sample).label,
-                  InputSearch.isAccented(sample) ? "yes" : "no")
+                  InputSearch.isToned(sample, kind: .pinyin) ? "yes" : "no")
         }
-        // The reported case: "hải" is Vietnamese, so the sheet must show only
-        // the Hán-Việt section, match to the tones, and open on 海.
-        textFieldDidChange("hải")
+        // The reported case: guan4li4 is guàn lì, so the sheet must open on
+        // 惯例 — not on 管理 (guǎn lǐ), which only shares the toneless key.
+        // Overridable so any query can be captured from a script.
+        let arguments = ProcessInfo.processInfo.arguments
+        let query = arguments.drop { $0 != Self.inputTestArgument }
+            .dropFirst()
+            .first { !$0.hasPrefix("-") } ?? "guan4li4"
+        textFieldDidChange(query)
         NSLog("[HCCR-INPUT] hook text=%@ script=%@ canLookup=%@",
               typedText, "\(inputScript)", canLookup ? "yes" : "no")
         lookup()
@@ -943,7 +1002,7 @@ struct ContentView: View {
         // The spacing is deliberately tight: the canvas is the app, and the
         // result panel now reserves a full card's height in every state (see
         // `resultPanel`), so the gaps are what keep it at full size.
-        VStack(spacing: 10) {
+        VStack(spacing: 20) {
             header
             // The hint rides in the text box's group so its fixed-height slot
             // costs only the tight inner spacing: the canvas below must never
@@ -970,6 +1029,17 @@ struct ContentView: View {
         // be re-interpreted in a different coordinate space (and a stroke in
         // flight would be split across two geometries and land misaligned).
         .ignoresSafeArea(.keyboard)
+        // Startup: the handwriting model now loads in the background, so a cold
+        // launch shows a spinner instead of a frozen canvas. The overlay is
+        // opaque and swallows touches, so no stroke can be started against a
+        // model that is not there yet.
+        .overlay {
+            if model.isStartingUp {
+                StartupView()
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: model.isStartingUp)
         // Cap the text box at maxInputCharacters no matter how it grows
         // (typing, pasting — candidate taps are capped inside `select`).
         .onChange(of: model.typedText) { _, _ in
@@ -1014,51 +1084,35 @@ struct ContentView: View {
             let arguments = ProcessInfo.processInfo.arguments
             if arguments.contains(RecognitionModel.autoSelectTestArgument) {
                 // Give GeometryReader time to publish the canvas size first.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    model.runAutomatedSelectTest()
-                }
+                runDebugHook { model.runAutomatedSelectTest() }
             } else if arguments.contains(RecognitionModel.autoTestArgument) {
                 // Give GeometryReader time to publish the canvas size first.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    model.runAutomatedStrokeTest()
-                }
+                runDebugHook { model.runAutomatedStrokeTest() }
             } else if arguments.contains(RecognitionModel.smallInkTestArgument) {
                 // A character written small must still be recognized (the
                 // reported "中 → 申" bug; scrape for "[HCCR-SMALLINK]").
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    model.runAutomatedSmallInkTest()
-                }
+                runDebugHook { model.runAutomatedSmallInkTest() }
             } else if arguments.contains(RecognitionModel.detectionTestArgument) {
                 // Text-box rules: the derived lookup target follows the text,
                 // mixed input stays lookupable and non-Chinese text disables
                 // Look up (scrape for "[HCCR-DETECT]"). No drawing involved.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    model.runAutomatedDetectionTest()
-                }
+                runDebugHook { model.runAutomatedDetectionTest() }
             } else if arguments.contains(RecognitionModel.lookupTestArgument) {
                 // Real end-to-end lookup: segmentation + SQLite + results
                 // screen (scrape the console for "[HCCR-LOOKUP]").
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    model.runAutomatedLookupTest()
-                }
+                runDebugHook { model.runAutomatedLookupTest() }
             } else if arguments.contains(RecognitionModel.traditionalLookupTestArgument) {
                 // Same, but in Traditional mode: the traditional spelling is the
                 // headword and the simplified one the alternate.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    model.runAutomatedTraditionalLookupTest()
-                }
+                runDebugHook { model.runAutomatedTraditionalLookupTest() }
             } else if arguments.contains(RecognitionModel.inputTestArgument) {
                 // Romanised input: pinyin in the box, Look up, candidate sheet
                 // (scrape the console for "[HCCR-INPUT]").
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    model.runAutomatedInputTest()
-                }
+                runDebugHook { model.runAutomatedInputTest() }
             } else if arguments.contains(RecognitionModel.detectHintTestArgument) {
                 // Leave a mixed-script input on screen for a scripted
                 // screenshot (hint line + locked picker + disabled Look up).
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    model.runAutomatedDetectHintTest()
-                }
+                runDebugHook { model.runAutomatedDetectHintTest() }
             } else if arguments.contains(Self.keyboardTestArgument) {
                 // Focus the text box (keyboard rises + dismiss chevron shows),
                 // then resign it. The canvas size must be identical at all three
@@ -1087,14 +1141,29 @@ struct ContentView: View {
         }
     }
 
+    #if DEBUG
+    /// Runs a DEBUG hook once the canvas has a size *and* the handwriting model
+    /// has finished loading. The hooks used to fire a second after `onAppear`
+    /// and rely on the engine loading synchronously in `RecognitionModel.init`;
+    /// it is loaded in the background now, so they wait for it.
+    private func runDebugHook(_ hook: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            Task { @MainActor in
+                await model.waitUntilReady()
+                hook()
+            }
+        }
+    }
+    #endif
+
     // MARK: - Sections
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(" hanviet")
+                Text("Hán-Việt Tự Điển")
                     .font(.title2.weight(.semibold))
-                Text("Offline HCCR · NCNN · INT8 · 简/繁")
+                Text("Offline HCCR model · Phồn & giản thể")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1147,7 +1216,7 @@ struct ContentView: View {
         HStack(spacing: 8) {
             // Typing and pasting route through `textFieldDidChange` (candidate
             // taps call `select` instead), which caps and reclassifies the text.
-            TextField("Edit recognized text", text: Binding(
+            TextField("Enter Pinyin or Hán-Việt", text: Binding(
                 get: { model.typedText },
                 set: { model.textFieldDidChange($0) }))
                 .textFieldStyle(.plain)
@@ -1156,18 +1225,6 @@ struct ContentView: View {
                 .focused($textFocused)
                 .submitLabel(.done)
                 .onSubmit { textFocused = false }
-
-            if textFocused {
-                Button {
-                    textFocused = false
-                } label: {
-                    Image(systemName: "keyboard.chevron.compact.down")
-                        .font(.title2)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss keyboard")
-            }
 
             if !model.typedText.isEmpty {
                 Button {
@@ -1359,6 +1416,31 @@ struct ContentView: View {
             .disabled(!model.canLookup)
         }
         .frame(maxWidth: 520)
+    }
+}
+
+/// What the app shows until the handwriting model is ready: a spinner over an
+/// opaque background. A cold launch spends a few seconds loading the 14 MB INT8
+/// weights and the charset — previously that happened in `RecognitionModel.init`,
+/// on the main actor, so the app sat on a blank window with no sign of life.
+private struct StartupView: View {
+    var body: some View {
+        ZStack {
+            Color(.systemGroupedBackground)
+                .ignoresSafeArea()
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.large)
+                Text("Loading handwriting model…")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        // Block every touch: nothing behind this is usable yet, and a stroke
+        // started against a missing engine would be lost.
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Loading handwriting model")
     }
 }
 

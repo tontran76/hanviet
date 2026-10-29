@@ -258,6 +258,21 @@ every case's classification, derived target and Look up gate).
 and the disabled Look up button can be screenshotted together.
 
 
+**Startup.** `RecognitionModel` builds the engine on its inference queue
+(`loadEngine()`), never in `init`: constructing it on the main actor blocked the
+first frame for a few seconds on a cold launch (14 MB of INT8 weights plus the
+charset), so the app sat on a blank window with no sign of life. `isStartingUp`
+stays true until the engine lands, and `ContentView` covers everything with
+`StartupView` — a spinner over an opaque background saying "Loading handwriting
+model…" — which also swallows touches, so no stroke can be started against a
+model that is not there yet. Ink present when the model arrives (only reachable
+by bypassing the overlay) is recognized instead of dropped. The engine is
+created on, and later used from, the same serial queue, so it is never touched
+by two threads. `[HCCR] startup complete (engine=…)` marks the moment, and the
+DEBUG launch hooks wait for it (`runDebugHook` → `waitUntilReady`) rather than
+assuming a synchronous load. `-HCCRStartupDelay` holds the load for six seconds
+so the startup screen itself can be screenshotted.
+
 ### 3.6 Rasterization: pen width vs. drawn size
 
 `CanvasRenderer` (in `hanviet/DrawingCanvas.swift`) turns the strokes into the
@@ -726,13 +741,27 @@ longer than the 8-character box cap are skipped, and the list is capped at 40
 per kind. Queries shorter than `InputSearch.minimumLength` (2) are not searched.
 
 **Tones are honoured when they are typed.** A query carrying marks (`hải`,
-`hǎo`, `học tập`) is matched against the stored reading *with its marks kept* —
-the same range trick over the display column with its separators folded away
-(`lower(replace(pinyin,' ',''))`, `lower(replace(hanviet, char(31), ''))`), so
-`hải` lists 海 and its compounds but never hài/hại, and `hǎo` never surfaces
-hào. An unmarked query (`hai`, `hao`) keeps the toneless match, which is what
-makes it list every variant — `hai` includes 鞋 (hài) and 害 (hại). Exact-toned
-hits sort above the rest.
+`hǎo`, `học tập`) or **pinyin tone digits** (`guan4li4`, `xue2xi2`, converted to
+`guànlì` / `xuéxí` at query time) is matched against the stored reading *with its
+marks kept* — the same range trick over the display column with its separators
+folded away (`lower(replace(pinyin,' ',''))`,
+`lower(replace(hanviet, char(31), ''))`), so `hải` lists 海 and its compounds but
+never hài/hại, `hǎo` never surfaces hào, and `guan4li4` opens on 惯例 (guàn lì)
+instead of 管理 (guǎn lǐ). An unmarked query (`hai`, `hao`, `guanli`) keeps the
+toneless match, which is what makes it list every variant — `hai` includes 鞋
+(hài) and 害 (hại), `guanli` opens on 管理 by frequency. Exact-toned hits sort
+above the rest. Numbered pinyin is placed by the standard rule — mark a, then e,
+then o, else the last of i/u/ü (`gui3` → guǐ, `liu2` → liú), with `v`/`u:` read
+as ü (`lv4` → lǜ) and digits 0/5 leaving the syllable unmarked.
+
+**An unmarked Hán-Việt query is tone-specific too** — in Vietnamese the absence
+of a mark *is* a tone (ngang, the level one), unlike pinyin where an unmarked
+syllable means "any tone". So the readings spelled exactly as typed lead:
+`phong` opens 风 · 封 · 疯 · 蜂 · 峰 (all `phong`) and only then ranks
+`phóng`/`phòng` by frequency, instead of 放 (phóng) taking the top spot.
+Nothing is filtered — type `phóng` or `phòng` and the toned match narrows to that
+tone, leave it off and the other tones follow below. `dao` therefore leads with
+摇/遥 (`dao`) and leaves 道 (`đạo`) further down: the way to ask for 道 is `đạo`.
 
 **Which romanisation is searched** comes from the marks
 (`InputSearch.romanization(for:)`), so a Vietnamese query is not buried under
@@ -741,7 +770,7 @@ pinyin hits:
 | typed | verdict | why |
 |---|---|---|
 | `hải`, `học`, `đạo`, `việt` | **Hán-Việt only** | hook above (ả), dot below (ạ), tilde (ã), đ, ơ/ư, â/ê/ô, ă — marks or letters pinyin does not use |
-| `hǎo`, `nǚ`, `lǜ` | **Pinyin only** | caron (ǎ), diaeresis (ü), macron (ā) |
+| `hǎo`, `nǚ`, `lǜ`, `guan4li4` | **Pinyin only** | caron (ǎ), diaeresis (ü), macron (ā), and tone digits — a pinyin convention Vietnamese never uses |
 | `xuexi`, `hai`, `hoc tap`, `xué` | **both** | no marks, or only the acute/grave the two systems share |
 
 `hải` therefore opens a Hán-Việt-only sheet (40 readings, led by 海) instead of a
@@ -749,29 +778,41 @@ wall of pinyin matches for "hai"; `hǎi` opens the pinyin one. A query carrying
 marks from both systems stays `both` — nothing typed is silently dropped.
 
 **The sheet** (`InputCandidatesSheet`): `Look up` on romanised input sets
-`RecognitionModel.candidateRequest`; the sheet lists the romanisations it was
-given in sections and only the kinds that matched get one. Each row shows the
-spelling in the session's script (`学习`/`學習`), `xué xí · học tập`, the start of
-the definition and the other script's spelling dimmed. Tapping a row closes the
-sheet, fills the box and looks the word up; Done closes it unchanged. An empty
-result shows "No matches" with the query quoted.
+`RecognitionModel.candidateRequest`, and the sheet shows each romanisation as
+its **own tab** — a query that matched both (`hai`, `ma`) would otherwise bury
+the Hán-Việt list under dozens of pinyin rows, and someone who meant the
+Vietnamese reading would have to scroll past all of them. When both matched the
+tab bar carries the hit counts ("Pinyin 40" / "Hán-Việt 40"); when the marks
+picked one (the common case) there is no tab bar at all, just its label over the
+list. Each row is **two lines**: a header with the **simplified spelling on the
+left and the traditional one on the right** (17 pt, primary, same size and
+colour — the tab already says which script the lookup is in), then the readings
+`xué xí · học tập` and the start of the definition beneath, full width. Keeping
+the two spellings apart rather than side by side in one run is what makes the
+column readable: the eye lands on 学习 at the left edge and finds 學習 at the
+same place on every row. Tapping a row closes the sheet, fills the box and looks
+the word up; Done closes it unchanged. An empty result shows "No matches" with
+the query quoted.
 
-Known limits, all intended: an *unmarked* reading cannot pick a tone
+Known limits, all intended: an *unmarked pinyin* reading cannot pick a tone
 (`mǎ`/`má` share the key, so 吗 the most frequent wins the top spot — type the
-tone to narrow it); the 4,228 entries with no Hán-Việt reading cannot be found
-by Hán-Việt; accented capitals inside a stored reading (`Ả`) are not case-folded
-by SQLite's ASCII-only `lower()`, which affects a handful of rare entries; and
-the sheet is a picker, not a typo-tolerant search — there is no fuzzy matching.
+tone to narrow it; Hán-Việt behaves the other way, see above); the 4,228 entries
+with no Hán-Việt reading cannot be found by Hán-Việt; accented capitals inside a
+stored reading (`Ả`) are not case-folded by SQLite's ASCII-only `lower()`, which
+affects a handful of rare entries; and the sheet is a picker, not a
+typo-tolerant search — there is no fuzzy matching.
 
 Verified by `scripts/input_search_test.sh` (key normalisation + real queries:
 `xuexi` → 学习, `ma` → 吗, `yi` → 一, `hoc tap` → 学习, `trung` → 中, `việt` →
-越, `đ`/`v`/tone-digit handling, dedupe, cap, empty sections, the
-pinyin/Hán-Việt/both detection, and tone-preserving matching — `hải` lists only
-`hải…`, `hǎo` only `hǎo…`, while `hai`/`hao` still list every variant),
+越, `phong` → 风, 封 (the ngang-tone readings above 放), `đ`/`v`/tone-digit
+handling, dedupe, cap, empty sections, the pinyin/Hán-Việt/both detection, and
+tone-preserving matching — `hải` lists only `hải…`, `hǎo` only `hǎo…`, while
+`hai`/`hao` still list every variant),
 `scripts/script_detector_test.sh` (`.romanized`, mixed input, scripts other than
 Latin stay invalid) and `scripts/segmenter_test.sh` (the untouched dictionary
 paths). `-HCCRInputTest` logs the detection for a set of sample queries, types
-`hải`, runs Look up and logs `[HCCR-INPUT]` for scripted screenshots.
+`guan4li4` (or whatever query follows the flag — `-HCCRInputTest phong`), runs
+Look up and logs `[HCCR-INPUT]` for scripted screenshots.
 
 ## 4. Optional CMake equivalent
 
@@ -816,10 +857,15 @@ scripts/input_search_test.sh      # typed pinyin / Hán-Việt candidate search 
 `DictionaryDatabase.swift` unchanged and pins the romanised-input search
 (section 3.12): the key normalisation the build applies (`xué xí` → `xuexi`,
 `xue2xi2` → `xuexi`, `nv3` → `nu`, `đạo` → `dao`, `việt` → `viet`, apostrophes
-and hyphens dropped) and the real queries — `xuexi` → 学习 first, `ma` → 吗,
-`yi` → 一 (corpus frequency beating dictionary order), `hoc tap` → 学习,
-`trung` → 中, `việt` → 越 — plus dedupe by spelling, the 40-row cap, the
-8-character headword limit, the two-letter minimum and empty sections.
+and hyphens dropped), numbered→marked pinyin (`guan4li4` → `guànlì`, `gui3` →
+guǐ, `liu2` → liú, `lv4` → lǜ, `ma5` → ma) and the real queries — `xuexi` → 学习
+first, `ma` → 吗, `yi` → 一 (corpus frequency beating dictionary order),
+`guan4li4` → 惯例 while unmarked `guanli` still opens on 管理, `hoc tap` → 学习,
+`trung` → 中, `việt` → 越, `phong` → 风 then 封 (ngang tone first, 放 below) —
+plus dedupe by spelling, the 40-row cap, the 8-character headword limit, the
+two-letter minimum, empty sections, the pinyin/Hán-Việt/both detection and
+tone-preserving matching (`hải` lists only `hải…`, `hǎo` only `hǎo…`, while
+`hai`/`hao` still list every variant).
 
 `scripts/character_data_test.sh` checks `hanviet/CharacterData/character_data.db`
 (section 3.11): the schema, the row count, that no component cell can hold a

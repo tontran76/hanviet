@@ -112,6 +112,18 @@ struct InputSearchTest {
         expect(dao.contains { $0.simplified == "道" },
                "dao finds 道 (đ folded to d)")
 
+        // An unmarked Hán-Việt syllable is the level (ngang) tone, so the
+        // readings spelled exactly so lead — not the most frequent other tone.
+        let phong = database.candidates(matching: "phong", kind: .hanviet)
+        let phongTop = phong.prefix(2).map(\.simplified)
+        expect(phongTop == ["风", "封"],
+               "phong -> 风, 封 first, the ngang-tone readings (got \(phongTop))")
+        let phongOther = phong.firstIndex { $0.simplified == "放" }
+        expect(phongOther.map { $0 > 1 } ?? true,
+               "phong puts 放 (phóng, the wrong tone) below them, not on top")
+        expect(phong.contains { $0.hanviet.joined().lowercased() == "phóng" },
+               "phong still lists the other tones, just lower")
+
         // ---------------------------------------------------------------
         print("3) Shape of a candidate list")
         // ---------------------------------------------------------------
@@ -159,16 +171,38 @@ struct InputSearchTest {
                "xué -> both (the acute is shared by the two systems)")
         expect(romanization("hải nǚ") == "both",
                "marks from both systems -> both, nothing is dropped")
+        expect(romanization("guan4li4") == "pinyin",
+               "tone digits -> pinyin (Vietnamese has no digit tones)")
 
         // ---------------------------------------------------------------
         print("6) Toned queries keep their tones; untoned ones list variants")
         // ---------------------------------------------------------------
         expect(InputSearch.isAccented("hải") && !InputSearch.isAccented("hai"),
                "isAccented only fires when a mark is typed")
-        expect(InputSearch.accentedKey(for: "học tập") == "họctập",
-               "accentedKey strips separators but keeps marks")
-        expect(InputSearch.accentedKey(for: "Hải") == "hải",
-               "accentedKey folds case")
+        expect(InputSearch.isToned("guan4li4", kind: .pinyin),
+               "tone digits count as tones for pinyin")
+        expect(InputSearch.isToned("hải", kind: .hanviet),
+               "Vietnamese marks count as tones for Hán-Việt")
+        expect(!InputSearch.isToned("hai", kind: .hanviet)
+               && !InputSearch.isToned("guanli", kind: .pinyin),
+               "an unmarked query is not toned")
+        expect(InputSearch.tonedKey(for: "học tập", kind: .hanviet) == "họctập",
+               "tonedKey strips separators but keeps marks")
+        expect(InputSearch.tonedKey(for: "Hải", kind: .hanviet) == "hải",
+               "tonedKey folds case")
+        expect(InputSearch.numberedToDiacritics("guan4li4") == "guànlì",
+               "guan4li4 -> guànlì (got \(InputSearch.numberedToDiacritics("guan4li4")))")
+        expect(InputSearch.numberedToDiacritics("xue2xi2") == "xuéxí",
+               "xue2xi2 -> xuéxí")
+        expect(InputSearch.numberedToDiacritics("hao3") == "hǎo", "hao3 -> hǎo")
+        expect(InputSearch.numberedToDiacritics("gui3") == "guǐ",
+               "gui3 -> guǐ (ui marks the i)")
+        expect(InputSearch.numberedToDiacritics("liu2") == "liú",
+               "liu2 -> liú (iu marks the u)")
+        expect(InputSearch.numberedToDiacritics("lv4") == "lǜ", "lv4 -> lǜ")
+        expect(InputSearch.numberedToDiacritics("nu:3") == "nǚ", "nu:3 -> nǚ")
+        expect(InputSearch.numberedToDiacritics("ma5") == "ma",
+               "ma5 -> ma (neutral tone leaves no mark)")
 
         func folded(_ reading: String) -> String {
             reading.replacingOccurrences(of: " ", with: "").lowercased()
@@ -195,6 +229,17 @@ struct InputSearchTest {
         let haoPlain = database.candidates(matching: "hao", kind: .pinyin)
         expect(haoPlain.contains { folded($0.pinyin).hasPrefix("hào") },
                "unmarked hao still lists hào")
+
+        // The reported case: numbered pinyin is toned pinyin, so guan4li4
+        // (guàn lì) must open on 惯例 — not on 管理 (guǎn lǐ), whose tones differ.
+        let guanli = database.candidates(matching: "guan4li4", kind: .pinyin)
+        expect(guanli.first?.simplified == "惯例",
+               "guan4li4 -> 惯例 first (got \(guanli.first?.simplified ?? "-"))")
+        expect(guanli.allSatisfy { folded($0.pinyin).hasPrefix("guànlì") },
+               "only guànlì readings — 管理's guǎnlǐ is not one")
+        let guanliPlain = database.candidates(matching: "guanli", kind: .pinyin)
+        expect(guanliPlain.first?.simplified == "管理",
+               "unmarked guanli still opens on 管理 (frequency)")
 
         if failures > 0 {
             print("INPUT SEARCH TESTS FAILED: \(failures) failure(s)")

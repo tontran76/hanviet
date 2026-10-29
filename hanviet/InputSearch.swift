@@ -153,11 +153,11 @@ nonisolated enum InputSearch {
     ///   * **Hán-Việt only** — đ, ơ/ư (the horn), â/ê/ô (circumflex), ă (breve),
     ///     and the marks pinyin never uses: tilde (ã), hook above (ả), dot
     ///     below (ạ). "hải", "học", "đạo", "việt" are unambiguously Vietnamese.
-    ///   * **Pinyin only** — macron (ā), diaeresis (ü) and caron (ǎ ǐ ǒ ǔ ǚ).
-    ///     "xué"? No: the acute is shared, so that stays `both`; "nǚ", "hǎo" are
-    ///     unambiguously pinyin.
+    ///   * **Pinyin only** — macron (ā), diaeresis (ü), caron (ǎ ǐ ǒ ǔ ǚ), and
+    ///     **tone digits**: "guan4li4" is pinyin, since Vietnamese is never
+    ///     written with them. "nǚ", "hǎo", "xue2xi2" are unambiguously pinyin.
     ///   * **Both** — no marks at all ("hai", "hoc tap") or only the shared acute
-    ///     and grave. Both are then searched, because nothing in the text
+    ///     and grave (xué). Both are then searched, because nothing in the text
     ///     decides it.
     ///
     /// A query carrying marks from both systems is nonsense; it stays `both`
@@ -167,6 +167,8 @@ nonisolated enum InputSearch {
         var pinyin = false
         for scalar in query.decomposedStringWithCanonicalMapping.unicodeScalars {
             switch scalar.value {
+            case 0x0031...0x0035:       // tone digits: a pinyin convention
+                pinyin = true
             case 0x0110, 0x0111,        // Đ đ — no canonical decomposition
                  0x031B,                // horn (ơ, ư)
                  0x0302, 0x0306,        // circumflex (â ê ô), breve (ă)
@@ -186,20 +188,90 @@ nonisolated enum InputSearch {
         return .both
     }
 
-    /// True when `query` carries any mark at all — the switch between
-    /// tone-preserving matching and the toneless "every variant" search. The
-    /// test is "folding the marks away changes the text", so it catches
-    /// precomposed (hải), decomposed (ha + U+0309 + i) and ü alike.
+    /// True when `query` carries any mark at all — one half of the switch
+    /// between tone-preserving matching and the toneless "every variant" search.
+    /// The test is "folding the marks away changes the text", so it catches
+    /// precomposed (hải), decomposed (ha + U+0309 + i) and ü alike. Tone
+    /// *digits* are the other half — see `isToned(_:kind:)`.
     static func isAccented(_ query: String) -> Bool {
         query.folding(options: [.diacriticInsensitive], locale: nil) != query
     }
 
-    /// The tone-preserving key for a marked query: case-folded, separators
-    /// stripped, **marks kept** — "hải" stays "hải", "học tập" becomes
-    /// "họctập". The build keeps the same form on the other side by folding
+    /// True when the query states tones: marks for either romanisation, or the
+    /// pinyin tone digits (1–5) — Vietnamese is never written with digits, so
+    /// `guan4li4` is a toned pinyin query even though it carries no diacritics.
+    static func isToned(_ query: String, kind: InputKind) -> Bool {
+        if isAccented(query) { return true }
+        guard kind == .pinyin else { return false }
+        return query.contains { character in
+            guard let digit = character.wholeNumberValue else { return false }
+            return (1...5).contains(digit)
+        }
+    }
+
+    /// The tone-preserving key for a toned query: case-folded, separators
+    /// stripped and **marks kept** — "hải" stays "hải", "học tập" becomes
+    /// "họctập", and numbered pinyin is converted first ("guan4li4" →
+    /// "guànlì"). The build keeps the same form on the other side by folding
     /// the stored reading's separators away at query time
     /// (DictionaryDatabase.tonedExpression).
-    static func accentedKey(for query: String) -> String {
-        query.lowercased().filter { $0.isLetter || $0.isNumber }
+    static func tonedKey(for query: String, kind: InputKind) -> String {
+        let marked = kind == .pinyin ? numberedToDiacritics(query) : query
+        return marked.lowercased().filter { $0.isLetter || $0.isNumber }
     }
+
+    /// "guan4li4" → "guànlì", "lv4" → "lǜ", "gui3" → "guǐ", "ma5" → "ma".
+    /// A tone digit closes the syllable it follows and moves onto that
+    /// syllable's vowel; 0 and 5 (neutral tone) leave it unmarked. Separators
+    /// close a syllable without a tone, and `v` / `u:` become ü so the result
+    /// matches the dictionary's own spelling.
+    static func numberedToDiacritics(_ text: String) -> String {
+        // Fold the ü spellings first: "nu:3" must become one syllable ("nü3"),
+        // not "nu" + a stray separator + an empty syllable.
+        let normalized = text.lowercased().replacingOccurrences(of: "u:", with: "ü")
+        var result = ""
+        var syllable = ""
+        for character in normalized {
+            if let digit = character.wholeNumberValue {
+                if (0...5).contains(digit) {
+                    result += marked(syllable, tone: digit == 0 || digit == 5 ? nil : digit)
+                    syllable = ""
+                }
+            } else if character.isLetter {
+                syllable.append(character)
+            } else {
+                result += marked(syllable, tone: nil)
+                syllable = ""
+            }
+        }
+        return result + marked(syllable, tone: nil)
+    }
+
+    /// One syllable with the tone mark on the vowel pinyin orthography puts it
+    /// on: a, else e, else o, else the last of i/u/ü (which covers both iu → iú
+    /// and ui → uǐ).
+    private static func marked(_ syllable: String, tone: Int?) -> String {
+        var letters = Array(syllable.replacingOccurrences(of: "u:", with: "ü")
+                                      .replacingOccurrences(of: "v", with: "ü"))
+        guard let tone, (1...4).contains(tone) else { return String(letters) }
+        let index = letters.firstIndex { $0 == "a" }
+            ?? letters.firstIndex { $0 == "e" }
+            ?? letters.firstIndex { $0 == "o" }
+            ?? letters.lastIndex { "iuü".contains($0) }
+        guard let target = index, let markedForms = toneMarks[letters[target]] else {
+            return String(letters)
+        }
+        letters[target] = markedForms[tone - 1]
+        return String(letters)
+    }
+
+    /// Tone 1 (macron) … tone 4 (grave), per vowel.
+    private static let toneMarks: [Character: [Character]] = [
+        "a": ["ā", "á", "ǎ", "à"],
+        "e": ["ē", "é", "ě", "è"],
+        "i": ["ī", "í", "ǐ", "ì"],
+        "o": ["ō", "ó", "ǒ", "ò"],
+        "u": ["ū", "ú", "ǔ", "ù"],
+        "ü": ["ǖ", "ǘ", "ǚ", "ǜ"],
+    ]
 }
