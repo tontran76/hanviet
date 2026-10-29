@@ -32,7 +32,12 @@ hanviet/
 │   ├── InputSearch.swift           # typed pinyin / Hán-Việt -> candidates
 │   ├── InputCandidatesSheet.swift  # Layer 1: the candidate picker sheet
 │   ├── LookupHistory.swift         # last 50 lookups (UserDefaults, host-tested)
-│   ├── SettingsView.swift          # Layer 1: settings sheet (history + diagnostics)
+│   ├── HistorySheet.swift          # Layer 1: history sheet (clock in the box)
+│   ├── SettingsView.swift          # Layer 1: settings (diagnostics, about, licenses)
+│   ├── LicensesView.swift          # Layer 1: third-party components + texts
+│   ├── Licenses/                   # license texts, copied into the bundle (3.10.1)
+│   │   ├── ATTRIBUTION.txt         # master list: component -> source -> license
+│   │   └── …                       # one file per row of the Licenses screen
 │   ├── Dictionary/
 │   │   └── dictionary.db           # CVDICT + Hán-Việt + word freq + search
 │   │                                #   keys (24 MB, committed, see 3.7, 3.9,
@@ -53,6 +58,9 @@ hanviet/
 ├── third_party/                    # NOT in the synced group (vendored, gitignored)
 │   ├── ncnn.xcframework            # ncnn-20260526-apple.zip (CPU-only)
 │   └── openmp.xcframework          # required: ncnn references omp_* symbols
+├── ../hanziwriter-kit/             # sibling checkout, NOT inside this repo:
+│   ├── Package.swift               #   HanziWriterKit, our SwiftPM package (3.8)
+│   └── Sources/HanziWriterKit/     #   WKWebView bridge, ink canvas, page + JS
 ├── scripts/fetch_ncnn.sh           # downloads/unzips both xcframeworks
 ├── scripts/fetch_dictionary.sh     # refreshes dictionary.db (see 3.7)
 ├── scripts/gen_sqlite.py           # CVDICT + hanviet.csv + word freq -> db
@@ -68,6 +76,8 @@ hanviet/
 ├── scripts/stroke_data_test.sh     # bundled stroke database test (host)
 ├── scripts/character_data_test.sh  # bundled character database + store (host)
 ├── scripts/input_search_test.sh    # typed pinyin / Hán-Việt search (host)
+├── scripts/licenses_test.sh        # bundled license texts + their screen (host)
+├── scripts/test_all.sh             # every suite in one command (--sim for the app)
 └── tests/engine_smoke.cpp
 ```
 
@@ -404,34 +414,37 @@ scripts/fetch_dictionary.sh --update --dir ~/git/CVDICT   # local CVDICT.u8
 * Input is capped at 8 characters (`RecognitionModel.maxInputCharacters`),
   which bounds both the segmenter window and the results screen's card row.
 
-### 3.8 Stroke animation (hanziwriter-swift, SwiftPM)
+### 3.8 Stroke animation (HanziWriterKit, SwiftPM)
 
-The lookup screen's stroke-order popup embeds
-[`hanziwriter-swift`](https://github.com/pepebecker/hanziwriter-swift) 0.1.0 —
-a WKWebView wrapper around `hanzi-writer.js` and the project's only SwiftPM
-dependency:
+The lookup screen's stroke-order popup embeds **HanziWriterKit** — our own
+WKWebView bridge around `hanzi-writer.js`, the same package the han-viet-learner
+app uses, kept in its own repository at `../hanziwriter-kit` and added as the
+project's only SwiftPM dependency:
 
 | Object | Value |
 |---|---|
-| `XCLocalSwiftPackageReference` (68138307) | `relativePath = Packages/hanziwriter-swift` — a vendored copy of `hanziwriter-swift` 0.1.0 |
-| `XCSwiftPackageProductDependency` (68138308) | product `HanziWriter`, in the target's `packageProductDependencies` |
+| `XCLocalSwiftPackageReference` (68138307) | `relativePath = ../hanziwriter-kit` — the shared package (a sibling checkout) |
+| `XCSwiftPackageProductDependency` (68138308) | product `HanziWriterKit`, in the target's `packageProductDependencies` |
 | `PBXBuildFile` (68138309) | product reference in the `PBXFrameworksBuildPhase` (6813823C) |
 
 It is a *local* package, so resolution needs no network and there is no
 `Package.resolved`.
 
-**Why it is vendored:** upstream 0.1.0 declares `resources: [.copy("Resources")]`,
-which leaves a folder named `Resources/` at the top of
-`HanziWriter_HanziWriter.bundle`. `codesign` rejects that flat layout with
-`bundle format unrecognized, invalid, or unsuitable`, so **simulator** builds —
-which ad-hoc sign the bundle — died at `Command CodeSign failed with a nonzero
-exit code`, while device builds (which never sign that bundle) succeeded. The
-vendored copy uses `.process("Resources")` instead, giving a flat bundle, and
-drops the matching `subdirectory: "Resources"` argument from the two
-`url(forResource:)` calls in `Sources/HanziWriter/HanziWriter.swift`.
+**Why the kit and not `hanziwriter-swift`:** this app used to vendor
+`pepebecker/hanziwriter-swift` 0.1.0 — an older wrapper with no license
+declared upstream, no loop control, and a `Resources` bundle layout
+(`.copy("Resources")`) that `codesign` rejects for simulator builds. The kit is
+the implementation the learner app had already grown: it takes stroke data
+through a provider protocol (so this app feeds it from `stroke_data.db` and the
+learner from `Resources/HanziData`), it can loop and cancel an animation, it
+restores the host's resting colours after an animation instead of a hardcoded
+transparent, and it ships the page with `.copy("Resources/HanziWriter")` inside
+a package-owned bundle, so there is nothing to patch. `hanzi-writer.min.js`
+itself is unchanged (3.7.3, MIT).
 
-Runtime behaviour lives in `StrokeAnimationPopup` (the sheet) and
-`StrokeAnimationBox` (the canvas) in `hanviet/LookupResultView.swift`:
+Runtime behaviour lives in `StrokeAnimationPopup` (the sheet),
+`StrokeAnimationBox` (the canvas) and `StrokeCharDataProvider` (the SQLite →
+CDN chain) in `hanviet/LookupResultView.swift`:
 
 * Only single-Han-character boxes get a stroke-order glyph — a square in
   the header row, replacing the header text, that draws the character
@@ -535,13 +548,13 @@ Thiều Chửu, CC-CEDICT.
   tapping the box's animation square still drives the stroke animation, and
   tapping anywhere else in the box toggles the list.
 
-### 3.10 Settings screen (lookup history + diagnostics)
+### 3.10 Settings screen (about, licenses, diagnostics) and the history sheet
 
 The header's gear button (`ContentView.settingsButton`, in the corner the
 latency chip used to occupy) presents `SettingsView` as a sheet: a Form in a
-NavigationStack, sectioned so more settings can be appended later without
-reshuffling the screen. History is **last** — it grows with every lookup and
-would push the fixed-size settings down the screen if it sat on top.
+NavigationStack, sectioned so more sections can be appended later without
+reshuffling the screen. All three sections are fixed size — nothing grows with
+use — which is why the history is no longer one of them.
 
 There is no "default character mode" row anymore: one model reads both scripts
 and each lookup's script is derived from its text (3.5.1), so there is nothing
@@ -550,22 +563,69 @@ left to configure.
 * **Diagnostics** — the per-stage latency the header chip used to show
   (`latencyMs` / preprocess / NCNN), moved here so removing the chip loses no
   numbers.
-* **History** — the last 50 successful dictionary lookups, newest first
-  (`LookupHistoryStore` in `hanviet/LookupHistory.swift`). One entry is one
-  tap of the Look up button that produced a results screen: the text, the
-  script it was rendered in and the date (`HistoryEntry`). Storage is JSON in
-  UserDefaults (`lookupHistory.v1`) — 50 short entries are a few KB, so there
-  is nothing to gain from SQLite; corrupt data decodes to an empty history.
-  Re-looking up the same text in the same script moves the existing entry to
-  the front instead of stacking a duplicate. Tapping a row restores the text,
-  re-applies the recorded script as the sticky fallback
-  (`RecognitionModel.restoreScript`, so script-neutral text re-looks-up the
-  same way), dismisses the sheet and re-runs the lookup; a Clear row empties
-  the store.
+* **About** — version (`CFBundleShortVersionString` + build), then what is
+  bundled: dictionary 122,596 entries, characters 14,665, stroke order 9,510,
+  model 9,574 classes (INT8). The counts are the row counts of the three
+  databases and of `charset.json`, i.e. the same figures the host tests pin, and
+  the footnote repeats the one caveat worth repeating: the Vietnamese glosses
+  are machine-translated from CC-CEDICT.
+* **Licenses** — a link to `LicensesView` (3.10.1).
+
+**History moved out of Settings** into its own sheet (`hanviet/HistorySheet.swift`),
+because it is an input aid rather than a setting: it is opened by the clock
+inside the *text box* (`ContentView.historyButton`), and that icon is **hidden
+while the keyboard is up** — with the field focused the box is a typing surface,
+the icon would sit next to the caret competing with it, and the keyboard covers
+the list anyway. Both states keep the same row height, so showing or hiding the
+icon never resizes the box (and therefore never resizes the canvas).
+
+The store is unchanged: the last 50 successful dictionary lookups, newest first
+(`LookupHistoryStore` in `hanviet/LookupHistory.swift`). One entry is one tap of
+the Look up button that produced a results screen: the text, the script it was
+rendered in and the date (`HistoryEntry`). Storage is JSON in UserDefaults
+(`lookupHistory.v1`) — 50 short entries are a few KB, so there is nothing to
+gain from SQLite; corrupt data decodes to an empty history. Re-looking up the
+same text in the same script moves the existing entry to the front instead of
+stacking a duplicate. Tapping a row restores the text, re-applies the recorded
+script as the sticky fallback (`RecognitionModel.restoreScript`, so
+script-neutral text re-looks-up the same way), dismisses the sheet and re-runs
+the lookup; Clear History asks for confirmation first.
 
 The store is pure Foundation (no UI types) and host-tested by
 `scripts/lookup_history_test.sh`, which compiles `Segmenter.swift`,
 `ScriptDetector.swift` and `LookupHistory.swift` unchanged.
+
+#### 3.10.1 Third-party licenses (`hanviet/Licenses/`)
+
+`LicensesView` lists the bundled components — data first, then code — and opens
+each one's license text, which ships in `hanviet/Licenses/` and is copied into
+the app bundle by the target's synchronized folder (no network, no web view).
+`ATTRIBUTION.txt` is the master list, reachable from the screen as *Full
+attribution list*, and says what each component is used for.
+
+| component | license | what it is |
+|---|---|---|
+| CVDICT (`ph0ngp/CVDICT`) | CC BY-SA 4.0 | headwords, definitions, Hán-Việt readings; 122,596 entries |
+| hanviet-pinyin-wordlist | MIT | the Hán-Việt reading column |
+| BCC word frequency (BLCU) | none declared — attribution shipped | the `freq` ranking column |
+| hanzi-writer-data 2.0.0 | Arphic Public License | stroke outlines/order, 9,510 characters |
+| Unihan 18.0.0 (Unicode) | Unicode License v3 | `kRSUnicode` radicals, stroke counts, `kMandarin` |
+| BabelStone IDS.TXT 16.0 | free use, no attribution required | character parts |
+| Hanzi Writer (JS) | MIT | the stroke-order animation |
+| HanziWriterKit (`../hanziwriter-kit`) | our own code | the WKWebView bridge |
+| ncnn (Tencent) | BSD 3-Clause (+ zlib/BSD-2 components) | the NN runtime |
+| libomp (LLVM) | Apache 2.0 with LLVM exceptions | OpenMP runtime ncnn links against |
+| Handwritten (`Ismantic/Handwritten`) | Apache 2.0 | the C/C++ preprocessing + ncnn runner this app ports |
+
+The model files themselves were trained in the `hanviet-hccr` repo with that
+pipeline, so they are not a third-party asset. SQLite, NLTokenizer, WKWebView
+and SwiftUI come from iOS and are not third party.
+
+`scripts/licenses_test.sh` pins the screen against the folder: every
+`Entry(id:)` has a bundled file, every bundled file is reachable from the
+screen, none is a stub, and — when a built app is available — each one resolves
+through `Bundle(path:)` byte for byte with the same two-step lookup the view
+does (`Licenses` subdirectory first, then the flattened bundle root).
 
 ### 3.11 Character structure: radical, strokes and parts (character_data.db)
 
@@ -590,7 +650,7 @@ is structure to show, and still drags down to medium.
 The sheet **presents immediately**: the web view is not mounted until 300 ms
 after the sheet is on screen, and `AnimationPlaceholder` — a spinner in the same
 orange square — stays *over* the square until hanzi-writer reports that it has
-the character's stroke data (`HWOptions.onLoadCharDataSuccess` →
+the character's stroke data (`HanziEngineEvent.characterLoaded` →
 `animationReady`), then fades out. Before this, creating the first `WKWebView` in
 a process (WebKit's content process plus parsing `hanzi-writer.js`) blocked the
 presentation by a second or more on an iPhone 13 Pro Max, and the freshly
@@ -852,21 +912,22 @@ scripts/lookup_history_test.sh    # lookup history store behind settings (host)
 scripts/stroke_data_test.sh       # bundled stroke database contents (host)
 scripts/character_data_test.sh    # bundled radical/part database + store (host)
 scripts/input_search_test.sh      # typed pinyin / Hán-Việt candidate search (host)
+scripts/licenses_test.sh          # bundled license texts + Licenses screen (host)
 ```
 
 There is no XCTest target: every suite is a host binary that compiles the
 production sources and asserts on them, so the whole set runs in ~10 s without
-a simulator. `scripts/test_all.sh` runs the eight of them in order and prints
+a simulator. `scripts/test_all.sh` runs the nine of them in order and prints
 one `PASS` / `FAIL` line each (per-suite output in
 `/tmp/hanviet_tests/<suite>.log`, the tail of a failing one echoed, non-zero
-exit if anything failed). `--sim` adds the six DEBUG launch-argument checks —
+exit if anything failed). `--sim` adds the eight DEBUG launch-argument checks —
 it builds and installs the app first, on the booted simulator (booting the
 first available iPhone when none is running; `SIM_DEVICE=<name|UDID>` picks
 another), then waits for each hook's `[HCCR-…] -> PASS` line with
 `SIM_TIMEOUT` (default 60 s) per check:
 
 ```bash
-scripts/test_all.sh --list          # the 8 host suites + 6 simulator checks
+scripts/test_all.sh --list          # the 9 host suites + 8 simulator checks
 scripts/test_all.sh input_search    # one host suite
 scripts/test_all.sh sim_input       # one simulator check (implies --sim)
 scripts/test_all.sh --sim           # everything, ~40 s including the build
@@ -909,12 +970,22 @@ wins; neutral/mixed/empty keeps the sticky fallback).
 
 `scripts/lookup_history_test.sh` compiles the production `Segmenter.swift`,
 `ScriptDetector.swift` and `LookupHistory.swift` unchanged and pins the
-lookup history behind the settings screen (section 3.10): newest-first order,
+lookup history behind the history sheet (section 3.10): newest-first order,
 the move-to-front dedup of the same (text, script) pair, the 50-entry cap
 with the newest surviving, clear, the UserDefaults round trip (texts, ids
 and sub-second dates — the store encodes dates as seconds-since-reference
 doubles, since ISO-8601 would truncate) and the corrupt-data fallback to an
 empty history.
+
+`scripts/licenses_test.sh` compiles `tests/licenses_test.swift` (Foundation
+only) and checks the licenses screen against its folder (section 3.10.1): it
+parses every `Entry(id:)` out of `LicensesView.swift`, asserts each one has a
+bundled non-stub file, asserts no bundled file is unreachable, and — when a
+built `hanviet.app` is present (the newest in DerivedData, or the path given as
+`$1`) — loads each file through `Bundle(path:)` with the view's own two-step
+lookup and compares it to the file on disk byte for byte. That is what catches
+the one easy mistake here: a text added to `hanviet/Licenses/` that the release
+build never copied into the bundle.
 
 `scripts/segmenter_test.sh` compiles the production `Segmenter.swift`,
 `ScriptDetector.swift`, `DictionaryDatabase.swift` and `LookupSession.swift`
@@ -954,7 +1025,25 @@ xcrun simctl launch booted com.tontran76.hanviet -HCCRAutoSelectTest
 xcrun simctl launch booted com.tontran76.hanviet -HCCRSmallInkTest
 # console: [HCCR-SMALLINK] simplified top=中 ... -> PASS
 #          [HCCR-SMALLINK] traditional top=中 -> PASS
+
+xcrun simctl launch booted com.tontran76.hanviet -HCCRHistoryTest
+# console: [HCCR-HISTORY] entries=2 focused=no   (the history sheet is open)
+
+xcrun simctl launch booted com.tontran76.hanviet -HCCRHistoryTestFocus
+# console: [HCCR-HISTORY] focusing the box (clock must be hidden)
+# the screenshot must show the 0/8 counter but no clock icon
+
+xcrun simctl launch booted com.tontran76.hanviet -HCCRSettingsTest
+xcrun simctl launch booted com.tontran76.hanviet -HCCRSettingsTest licenses
+# console: [HCCR-SETTINGS] presenting settings licenses=yes
+#          [HCCR-SETTINGS] pushed licenses=yes   (Settings → Licenses)
 ```
+
+The UI-only hooks exist for screenshots: `-HCCRHistoryTest` seeds two entries
+and presents the history sheet, `-HCCRHistoryTestFocus` focuses the text box
+instead (to check the clock icon disappears), and `-HCCRSettingsTest` presents
+Settings — followed by `licenses` it pushes the licenses screen. None of them
+looks anything up, so they need no model.
 
 Measured on the host (Apple silicon, macOS slice): **0.45 ms average** per
 recognition (preprocess 0.02 ms + NCNN forward 0.43 ms) over 50 runs — well

@@ -1,0 +1,21 @@
+CVDICT — Chinese–Vietnamese dictionary
+
+Source: https://github.com/ph0ngp/CVDICT
+Author: Phong Phan
+License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA
+4.0). The full text is bundled as CC-BY-SA-4.0.txt.
+
+CVDICT is a machine-assisted translation of CC-CEDICT (which is itself
+CC BY-SA 4.0): each line's English gloss was translated into Vietnamese with a
+fine-tuned ChatGPT-4o model and reviewed by hand, keeping the traditional and
+simplified forms and the pinyin. The author warns that some translations may be
+inaccurate.
+
+Changes made for this app: the dictionary is converted to SQLite
+(hanviet/Dictionary/dictionary.db, 122,596 entries) by scripts/gen_sqlite.py,
+which adds the lookup keys (`pinyin_key`, `hanviet_key`), the BCC frequency
+column and the Hán-Việt readings from hanviet-pinyin-wordlist. Headword text and
+the Vietnamese glosses themselves are unchanged.
+
+Because CVDICT is CC BY-SA 4.0, the database shipped in this app remains under
+that license.

@@ -84,7 +84,7 @@ final class RecognitionModel: ObservableObject {
     @Published var candidateRequest: InputCandidateRequest?
 
     /// The last 50 successful lookups, recorded by `lookup()` and shown on
-    /// the settings screen (`SettingsView` observes this store directly).
+    /// the history sheet (`HistorySheet` observes this store directly).
     let history = LookupHistoryStore()
 
     /// The script the results screen renders a lookup in — derived from the
@@ -360,7 +360,7 @@ final class RecognitionModel: ObservableObject {
                     self.status = previousStatus
                     self.lookupSession = session
                     // A lookup that produced a results screen is what the
-                    // settings screen's history lists (newest first, capped).
+                    // history sheet lists (newest first, capped).
                     self.history.record(text: text, script: target)
                 }
             }
@@ -978,8 +978,12 @@ struct ContentView: View {
     /// `DrawingCanvas.isLocked`): a tap only dismisses the keyboard.
     @FocusState private var textFocused: Bool
 
-    /// Presents the settings sheet (history, diagnostics).
+    /// Presents the settings sheet (diagnostics, about, licenses).
     @State private var showSettings = false
+
+    /// Presents the lookup-history sheet. Opened from the clock inside the text
+    /// box (hidden while the keyboard is up), not from Settings.
+    @State private var showHistory = false
 
     /// Measured width of the candidate cards (excluding the centering inset).
     @State private var candidateRowWidth: CGFloat = 0
@@ -996,6 +1000,16 @@ struct ContentView: View {
     #if DEBUG
     /// Launch argument for the keyboard focus self-test (see `onAppear`).
     static let keyboardTestArgument = "-HCCRKeyboardTest"
+
+    /// Launch arguments for the lookup-history sheet self-test (see
+    /// `onAppear`): the first seeds two entries and presents the sheet, the
+    /// second leaves the box focused instead, which must hide the clock icon.
+    static let historyTestArgument = "-HCCRHistoryTest"
+    static let historyFocusTestArgument = "-HCCRHistoryTestFocus"
+
+    /// Launch argument for the settings self-test (see `onAppear`): presents
+    /// Settings, or pushes its Licenses screen when followed by `licenses`.
+    static let settingsTestArgument = "-HCCRSettingsTest"
     #endif
 
     var body: some View {
@@ -1062,22 +1076,24 @@ struct ContentView: View {
                 model.lookup()
             }
         }
-        // Settings: lookup history, diagnostics.
+        // Settings: diagnostics, about, licenses.
         .sheet(isPresented: $showSettings) {
             SettingsView(
-                history: model.history,
-                onSelect: { entry in
-                    // Restore the lookup exactly as it was recorded: the
-                    // script it was rendered in becomes the sticky fallback
-                    // (so script-neutral text re-looks-up the same way), then
-                    // the text, then the lookup itself.
-                    model.restoreScript(entry.script)
-                    model.textFieldDidChange(entry.text)
-                    model.lookup()
-                },
                 latencyMs: model.latencyMs,
                 preprocessMs: model.preprocessMs,
                 inferenceMs: model.inferenceMs)
+        }
+        // Lookup history: its own sheet behind the clock in the text box. A
+        // tapped row restores the lookup exactly as it was recorded — the
+        // script it was rendered in becomes the sticky fallback (so
+        // script-neutral text re-looks-up the same way), then the text, then
+        // the lookup itself.
+        .sheet(isPresented: $showHistory) {
+            HistorySheet(history: model.history) { entry in
+                model.restoreScript(entry.script)
+                model.textFieldDidChange(entry.text)
+                model.lookup()
+            }
         }
         .onAppear {
             #if DEBUG
@@ -1113,6 +1129,38 @@ struct ContentView: View {
                 // Leave a mixed-script input on screen for a scripted
                 // screenshot (hint line + locked picker + disabled Look up).
                 runDebugHook { model.runAutomatedDetectHintTest() }
+            } else if arguments.contains(Self.settingsTestArgument) {
+                // Settings, or Settings → Licenses with `licenses` after the
+                // flag (scrape for "[HCCR-SETTINGS]"). No lookups involved.
+                runDebugHook {
+                    NSLog("[HCCR-SETTINGS] presenting settings licenses=%@",
+                          arguments.contains("licenses") ? "yes" : "no")
+                    showSettings = true
+                }
+            } else if arguments.contains(where: {
+                $0.hasPrefix(Self.historyTestArgument)
+            }) {
+                // Seed two lookups and open the history sheet, so a scripted
+                // screenshot shows rows + the row layout (scrape for
+                // "[HCCR-HISTORY]"). `-HCCRHistoryTestFocus` focuses the text
+                // box instead, to check the icon hides while typing.
+                runDebugHook {
+                    model.history.clear()
+                    model.history.record(text: "学习", script: .simplified)
+                    model.history.record(text: "學生", script: .traditional)
+                    NSLog("[HCCR-HISTORY] entries=%d focused=%@",
+                          model.history.entries.count,
+                          textFocused ? "yes" : "no")
+                    if arguments.contains(Self.historyFocusTestArgument) {
+                        // @FocusState settles a moment later, so log the intent
+                        // rather than a value that is still the old one: the
+                        // check is the screenshot, which must show no clock.
+                        textFocused = true
+                        NSLog("[HCCR-HISTORY] focusing the box (clock must be hidden)")
+                    } else {
+                        showHistory = true
+                    }
+                }
             } else if arguments.contains(Self.keyboardTestArgument) {
                 // Focus the text box (keyboard rises + dismiss chevron shows),
                 // then resign it. The canvas size must be identical at all three
@@ -1207,11 +1255,38 @@ struct ContentView: View {
         .accessibilityLabel("Settings")
     }
 
+    /// History entry point — inside the text box, because that is where it is
+    /// used. Same font size as the clear button so the box keeps one baseline,
+    /// and `frame(minWidth:minHeight:)` rather than a bigger hit area keeps its
+    /// height under the 26 pt field's, so showing and hiding it never resizes
+    /// the box (and therefore never resizes the canvas).
+    private var historyButton: some View {
+        Button {
+            textFocused = false
+            showHistory = true
+        } label: {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 28, minHeight: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Lookup history")
+        .accessibilityHint("Shows your last lookups")
+    }
+
     /// Editable output text box: tapped candidates land here and the user can
     /// freely correct the result afterwards (normal TextField behaviour).
     /// The keyboard can be dismissed with the chevron button, the Return/done
     /// key, by tapping the background, or by tapping the canvas (which is
     /// locked while the keyboard is up).
+    ///
+    /// The clock on the right opens the lookup history (`HistorySheet`). It is
+    /// hidden while the keyboard is up: the box is then a typing surface, the
+    /// icon would sit in the middle of it competing with the caret, and the
+    /// keyboard covers the list anyway. Both states use the same layout, so the
+    /// box — and with it the canvas — never changes height.
     private var textInput: some View {
         HStack(spacing: 8) {
             // Typing and pasting route through `textFieldDidChange` (candidate
@@ -1248,6 +1323,10 @@ struct ContentView: View {
                         ? Color.orange : Color.secondary)
                 .accessibilityLabel(
                     "\(model.typedText.count) of \(model.inputLimit) characters")
+
+            if !textFocused {
+                historyButton
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)

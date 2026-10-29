@@ -16,7 +16,6 @@
 
 import Foundation
 import SQLite3
-import HanziWriter
 
 /// Thin, stateless facade over stroke_data.db.
 nonisolated struct StrokeDataStore: Sendable {
@@ -26,14 +25,13 @@ nonisolated struct StrokeDataStore: Sendable {
 
     // MARK: - Queries
 
-    /// Stroke geometry for `character`, decoded as the wrapper's `HWCharData`
-    /// (stroke paths + medians). Nil when the character is not in the
-    /// bundled set — the caller then falls back to the CDN, and finally to
-    /// the idle system-font glyph.
-    func charData(for character: String) -> HWCharData? {
-        guard let json = jsonData(for: character),
-              let data = json.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(HWCharData.self, from: data)
+    /// hanzi-writer's char-data JSON for `character`, exactly as the generator
+    /// stored it (`{"strokes":[…],"medians":[…]}`). Handed straight to the page
+    /// by HanziWriterKit, so there is nothing to decode here. Nil when the
+    /// character is not in the bundled set — the caller then falls back to the
+    /// CDN, and finally to the idle system-font glyph.
+    func jsonString(for character: String) -> String? {
+        jsonData(for: character)
     }
 
     // MARK: - Plumbing

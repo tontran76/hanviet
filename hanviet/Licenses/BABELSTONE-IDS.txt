@@ -1,0 +1,23 @@
+BabelStone — Ideographic Description Sequences (IDS) for CJK Unified Ideographs
+Source: https://babelstone.co.uk/CJK/IDS.TXT
+Maintained by Andrew West <babelstone@gmail.com>
+Unicode version 16.0 (September 2024), 97,680 entries.
+
+Used to decompose a character into its parts for the radical/parts display
+(hanviet/CharacterData/character_data.db, built by scripts/gen_character_db.py).
+Only the parenthesised IDS sequences are read; the file itself is not shipped
+in the app.
+
+Terms, quoted from the file's own header:
+
+  2. Under U.S. copyright law, data (i.e. a collection of facts) is not
+  eligible to copyright protection, and as IDS descriptions for CJK ideographs
+  are facts not original creative compositions, IDS sequences in themselves are
+  not eligible for copyright protection. Therefore, anyone is free to make use
+  of the IDS data provided in this file for personal or commercial purposes
+  without asking permission or providing attribution. I furthermore waive any
+  copyright claims to the presentation format of the IDS data used in this
+  file, so anyone is free to fork the file, or use it as the basis for a new
+  IDS data set.
+
+No attribution is required; it is given here anyway.

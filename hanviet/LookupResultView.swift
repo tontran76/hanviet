@@ -41,7 +41,7 @@
 //      area, so expanding the frequent words cannot be triggered by tapping
 //      it.
 //      Tapping the glyph presents a single large stroke-order popup — a
-//      bottom sheet (`StrokeAnimationPopup`, hanziwriter-swift) that loops the
+//      bottom sheet (`StrokeAnimationPopup`, HanziWriterKit) that loops the
 //      animation for that character until it is dismissed (drag down or
 //      Close), repeats the structure there (radical *and* parts, with room to
 //      breathe) and lets the sheet's other-script glyph be tapped to animate
@@ -65,7 +65,7 @@
 //
 
 import SwiftUI
-import HanziWriter
+import HanziWriterKit
 import UIKit
 import WebKit
 
@@ -1086,17 +1086,16 @@ private struct AnimationPlaceholder: View {
 }
 
 /// The stroke-order animation canvas: a square that draws `character` with
-/// hanziwriter-swift (a WKWebView hosting the bundled hanzi-writer.js). The
-/// strokes replay on a loop over a light guide outline — orange, with a
-/// matching orange ring — so an active animation is obvious at a glance.
-/// The square is sized by `edge`; only `StrokeAnimationPopup` uses it, and
-/// it renders it large.
+/// HanziWriterKit (the WKWebView bridge shared with han-viet-learner, hosting
+/// the bundled hanzi-writer.js). The strokes replay on a loop over a light
+/// guide outline — orange, with a matching orange ring — so an active animation
+/// is obvious at a glance. The square is sized by `edge`; only
+/// `StrokeAnimationPopup` uses it, and it renders it large.
 ///
-/// While the popup is up the web view is mounted; dismissing the popup
-/// unmounts it — which is also why `detach()` removes the library's script
-/// message handlers first: HanziWriter retains its WKWebView, and the web
-/// view's message controller retains the writer, so without breaking that
-/// cycle every play would leak a web view.
+/// While the popup is up the controller is mounted; dismissing the popup tears
+/// it down with `detach()`, which removes the kit's script message handler and
+/// so breaks the controller ↔ web-view retain cycle — without that every play
+/// would leak a web view.
 private struct StrokeAnimationBox: View {
     /// Edge length of the popup's animation square, in points.
     static let popupSize: CGFloat = 240
@@ -1113,9 +1112,10 @@ private struct StrokeAnimationBox: View {
     /// blank while WebKit boots and hanzi-writer parses its data.
     var onReady: () -> Void = {}
 
-    /// The writer behind the currently mounted `HWView`, captured in
-    /// `onMount` so it can be detached when the box goes away.
-    @State private var mountedWriter: HanziWriter?
+    /// The kit controller behind the square: created on appear, detached on
+    /// disappear. HanziWriterKit's `detach()` removes its script message
+    /// handler, which is what keeps a WKWebView from leaking per play.
+    @State private var controller: HanziWriterController?
     /// The guide strokes are drawn by JavaScript from a plain hex string, so
     /// they cannot be dynamic colors — the scheme is read here instead.
     @Environment(\.colorScheme) private var colorScheme
@@ -1123,113 +1123,111 @@ private struct StrokeAnimationBox: View {
     var body: some View {
         AnimationSquare(edge: edge)
             .overlay {
-                HWView(options: options, character: character) { writer in
-                    mountedWriter = writer
-                    // Replay on a loop for as long as the popup is up
-                    // (hanzi-writer pauses delayBetweenLoops, 2 s, between
-                    // rounds).
-                    writer.loopCharacterAnimation()
+                if let controller {
+                    HanziWriterView(controller: controller)
+                        // The web view only ever renders: if it claimed
+                        // touches, WKWebView would swallow the popup's controls.
+                        .allowsHitTesting(false)
                 }
-                // The web view only ever renders: if it claimed touches,
-                // WKWebView would swallow the popup's controls.
-                .allowsHitTesting(false)
-                .onDisappear { detach() }
             }
+            .onAppear { mount() }
+            .onChange(of: character) { _, _ in mount() }
+            .onDisappear { unmount() }
     }
 
-    private var options: HWOptions {
-        var options = HWOptions()
-        options.width = Double(edge)
-        options.height = Double(edge)
+    /// Builds a controller for the current character and starts the loop once
+    /// hanzi-writer has the stroke data.
+    private func mount() {
+        unmount()
+
+        var options = HanziWriterOptions()
+        options.width = edge
+        options.height = edge
         options.padding = 4
         options.showOutline = true
         options.showCharacter = false
-        options.strokeColor = Self.hexString(from: .systemOrange)
-        // Opaque only — hexString drops alpha, so pick a pre-blended color:
-        // the guide strokes the animation draws the character with. A single
-        // fixed gray cannot serve both appearances: a light one vanishes on the
-        // dark square fill, a dark one on the light fill. (Resolving a dynamic
-        // system color here would depend on the trait collection in effect
-        // when it is read, not on the view's.)
+        options.strokeColor = UIColor.systemOrange.hanziHex
+        options.drawingColor = UIColor.systemOrange.hanziHex
+        // Opaque only — `hanziHex` drops alpha, so pick a pre-blended color: the
+        // guide strokes the animation draws the character with. A single fixed
+        // gray cannot serve both appearances: a light one vanishes on the dark
+        // square fill, a dark one on the light fill.
         options.outlineColor = colorScheme == .dark ? "#4A4A4E" : "#E5E5EA"
-        // The wrapper relays hanzi-writer's own "character data loaded" event,
-        // which is the first moment the square has something to draw.
-        options.onLoadCharDataSuccess = { _ in
-            DispatchQueue.main.async { onReady() }
-        }
-        // The wrapper's own failure path never reaches onLoadCharDataError,
-        // so intercept the loader itself: bundled stroke_data.db first (no
-        // network at all), then one CDN attempt for characters outside the
-        // bundle, and finally the idle glyph via onFailure.
-        options.charDataLoader = { character, onComplete in
-            if let local = Self.strokeStore?.charData(for: character) {
-                onComplete(.success(local))
-                return
-            }
-            #if DEBUG
-            // -HCCRStrokeOffline forbids the CDN step, so screenshot runs
-            // prove the bundled database alone drives the animation.
-            if ProcessInfo.processInfo.arguments
-                .contains("-HCCRStrokeOffline") {
-                DispatchQueue.main.async { onFailure() }
-                onComplete(.failure(HWCharDataLoaderError
-                    .failedToFetchAndParse))
-                return
-            }
-            #endif
-            HWDefaultCharDataLoader(character: character) { result in
-                if case .failure = result {
-                    DispatchQueue.main.async { onFailure() }
-                }
-                onComplete(result)
+
+        let controller = HanziWriterController(provider: StrokeCharDataProvider(),
+                                               options: options)
+        controller.onEvent = { event in
+            switch event {
+            case .ready:
+                controller.load(character: character)
+            case .characterLoaded:
+                // Replay on a loop for as long as the popup is up (hanzi-writer
+                // pauses `delayBetweenLoops`, 2 s, between rounds). Only now is
+                // there something to draw, so this is also the moment the
+                // popup drops its placeholder.
+                controller.loopCharacterAnimation(color: .systemOrange)
+                onReady()
+            case .error:
+                onFailure()
+            default:
+                break
             }
         }
-        return options
+        self.controller = controller
     }
 
-    /// Resolves the bundled stroke database once (see `StrokeDataStore`).
-    private static let strokeStore: StrokeDataStore? = {
+    private func unmount() {
+        controller?.detach()
+        controller = nil
+    }
+}
+
+/// Feeds HanziWriterKit from the bundled stroke database, then — for characters
+/// outside it — from hanzi-writer's CDN, and finally reports nil so the popup
+/// falls back to its idle glyph.
+private nonisolated final class StrokeCharDataProvider: HanziCharDataProvider {
+    private let store: StrokeDataStore?
+
+    init(store: StrokeDataStore? = StrokeCharDataProvider.bundleStore) {
+        self.store = store
+    }
+
+    func charData(for glyph: String, completion: @escaping (String?) -> Void) {
+        if let local = store?.jsonString(for: glyph) {
+            completion(local)
+            return
+        }
+        #if DEBUG
+        // `-HCCRStrokeOffline` forbids the CDN step, so screenshot runs prove
+        // the bundled database alone drives the animation.
+        if ProcessInfo.processInfo.arguments.contains("-HCCRStrokeOffline") {
+            completion(nil)
+            return
+        }
+        #endif
+        guard let escaped = glyph.addingPercentEncoding(
+            withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "https://cdn.jsdelivr.net/npm/"
+                            + "hanzi-writer-data@2.0.0/\(escaped).json") else {
+            completion(nil)
+            return
+        }
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            let json = data.flatMap { String(data: $0, encoding: .utf8) }
+            DispatchQueue.main.async { completion(json) }
+        }.resume()
+    }
+
+    /// Resolves the bundled stroke database once.
+    private static let bundleStore: StrokeDataStore? = {
         guard let path = Bundle.main.path(forResource: "stroke_data",
                                           ofType: "db") else { return nil }
         return StrokeDataStore(path: path)
     }()
 
-    /// Removes HanziWriter's script message handlers to break the
-    /// writer ↔ web view retain cycle (see the type comment).
-    private func detach() {
-        guard let writer = mountedWriter else { return }
-        for name in Self.scriptMessageHandlers {
-            writer.view.configuration.userContentController
-                .removeScriptMessageHandler(forName: name)
-        }
-        mountedWriter = nil
-    }
+}
 
-    private static func hexString(from color: UIColor) -> String {
-        var red: CGFloat = 0
-        var green: CGFloat = 0
-        var blue: CGFloat = 0
-        var alpha: CGFloat = 0
-        color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-        return String(format: "#%02X%02X%02X",
-                      Int(round(red * 255)),
-                      Int(round(green * 255)),
-                      Int(round(blue * 255)))
-    }
-
-    /// Every handler name `HanziWriter.injectJavaScriptFunctionHandlers`
-    /// registers (hanziwriter-swift 0.1.0).
-    private static let scriptMessageHandlers: [String] = [
-        "console.log", "console.warn", "console.error",
-        "charDataLoader", "onLoadCharDataSuccess", "onLoadCharDataError",
-        "event.resize", "event.touchstart", "event.touchmove",
-        "event.touchend", "event.touchcancel",
-        "showCharacter.onComplete", "hideCharacter.onComplete",
-        "showOutline.onComplete", "hideOutline.onComplete",
-        "updateColor.onComplete", "animateCharacter.onComplete",
-        "animateStroke.onComplete", "highlightStroke.onComplete",
-        "quiz.onComplete", "quiz.onCorrectStroke", "quiz.onMistake",
-    ]
+extension StrokeAnimationBox {
 
     /// DEBUG: `-HCCRStrokeTest` opens the first character's stroke-order
     /// popup as soon as a lookup resolves (see `LookupResultView`), so the

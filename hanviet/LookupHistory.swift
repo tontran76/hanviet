@@ -2,8 +2,8 @@
 //  LookupHistory.swift
 //  hanviet
 //
-//  Layer 1 (model) — the lookup history behind the settings screen's
-//  "History" section, plus the store the default character mode is read from.
+//  Layer 1 (model) — the lookup history behind the history sheet (the clock
+//  icon inside the text box, see HistorySheet.swift).
 //
 //  One entry is one successful dictionary lookup (the tap of the Look up
 //  button that produced a results screen — see `RecognitionModel.lookup`):
@@ -20,7 +20,7 @@
 import Combine
 import Foundation
 
-/// One successful dictionary lookup, as shown on the settings screen.
+/// One successful dictionary lookup, as shown in the history sheet.
 struct HistoryEntry: Codable, Identifiable, Hashable, Sendable {
     let id: UUID
     /// The text that was looked up (already capped at
@@ -44,12 +44,12 @@ struct HistoryEntry: Codable, Identifiable, Hashable, Sendable {
 
 /// Observable, UserDefaults-backed store for the last `limit` lookups.
 ///
-/// `RecognitionModel` owns one and records into it; `SettingsView` observes
+/// `RecognitionModel` owns one and records into it; `HistorySheet` observes
 /// it (`@ObservedObject`) so a recorded or cleared history updates the list
 /// while the sheet is open. The `UserDefaults` instance is injectable so the
 /// host test can round-trip through a throwaway suite.
 final class LookupHistoryStore: ObservableObject {
-    /// How many lookups are kept — the settings screen shows at most this
+    /// How many lookups are kept — the history sheet shows at most this
     /// many rows.
     static let limit = 50
 
@@ -90,7 +90,7 @@ final class LookupHistoryStore: ObservableObject {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = Self.decodeDateStrategy
         // Corrupt data (a partial write, an older format) starts empty rather
-        // than crashing the settings screen.
+        // than crashing the history sheet.
         return (try? decoder.decode([HistoryEntry].self, from: data)) ?? []
     }
 

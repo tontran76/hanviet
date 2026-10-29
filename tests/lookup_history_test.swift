@@ -4,10 +4,10 @@
 //
 //  Compiles the production hanviet/Segmenter.swift,
 //  hanviet/ScriptDetector.swift and hanviet/LookupHistory.swift unchanged
-//  and verifies the lookup history
-//  behind the settings screen: newest-first order, the move-to-front dedup,
-//  the 50-entry cap, clear, the UserDefaults persistence round trip and the
-//  corrupt-data fallback. Run with: scripts/lookup_history_test.sh
+//  and verifies the lookup history behind the history sheet: newest-first
+//  order, the move-to-front dedup, the 50-entry cap, clear, the UserDefaults
+//  persistence round trip and the corrupt-data fallback.
+//  Run with: scripts/lookup_history_test.sh
 //
 
 import Foundation

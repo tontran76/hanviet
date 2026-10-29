@@ -1,0 +1,82 @@
+Third-party components and licenses
+
+This app is fully offline: the dictionary, the stroke data, the character
+decomposition and the recognition model are all bundled, and nothing is fetched
+at runtime. The components below are the ones that carry a license obligation.
+The full texts sit next to this file and are shown in the app under
+Settings → Licenses.
+
+DATA
+
+  CVDICT — Chinese–Vietnamese dictionary
+    https://github.com/ph0ngp/CVDICT (Phong Phan)
+    CC BY-SA 4.0 — CVDICT-README.md, CC-BY-SA-4.0.txt
+    Headwords, definitions, Hán-Việt readings. Machine-translated from
+    CC-CEDICT; some translations may be inaccurate. Shipped as
+    hanviet/Dictionary/dictionary.db (122,596 entries).
+
+  hanviet-pinyin-wordlist
+    https://github.com/ph0ngp/hanviet-pinyin-wordlist (Phong Phan)
+    MIT — hanviet-wordlist-MIT.txt
+    The Hán-Việt reading column, merged into dictionary.db.
+
+  BCC word frequency list
+    https://bcc.blcu.edu.cn/ (Beijing Language and Culture University)
+    No license declared — BCC-WORD-FREQ-ATTRIBUTION.txt
+    Only the `freq` ranking column of dictionary.db.
+
+  hanzi-writer-data 2.0.0
+    https://github.com/chanind/hanzi-writer-data (David Chanin);
+    derived from Make Me a Hanzi
+    Arphic Public License — ARPHICPL.txt
+    Stroke outlines and stroke order, shipped as
+    hanviet/StrokeData/stroke_data.db (9,510 characters).
+
+  Unihan (Unicode Han Database) 18.0.0
+    https://www.unicode.org/Public/18.0.0/ucd/Unihan.zip
+    Unicode License v3 — UNICODE-LICENSE.txt
+    kRSUnicode radicals, kTotalStrokes, kMandarin readings, merged into
+    character_data.db.
+
+  BabelStone IDS.TXT (Unicode 16.0)
+    https://babelstone.co.uk/CJK/IDS.TXT (Andrew West)
+    Free for personal and commercial use, no attribution required —
+    BABELSTONE-IDS.txt
+    Character parts, merged into character_data.db.
+
+DESIGN / MODEL
+
+  Hanzi Writer (JavaScript)
+    https://hanziwriter.org (David Chanin)
+    MIT — hanzi-writer-MIT.txt
+    Runs inside the stroke-order web view.
+
+  HanziWriterKit
+    ../hanziwriter-kit (our own package, shared with han-viet-learner)
+    Our code, no third-party license — HANZIWRITERKIT-NOTICE.txt
+    The WKWebView bridge: page load, char data, quiz, animation.
+
+  ncnn
+    https://github.com/Tencent/ncnn (Tencent)
+    BSD 3-Clause — ncnn-LICENSE.txt
+    The neural-network runtime (third_party/ncnn.xcframework), linked
+    statically. Its apple release also bundles the zlib/BSD-2 components
+    listed in that license file.
+
+  libomp / OpenMP runtime
+    https://github.com/llvm/llvm-project (LLVM Project)
+    Apache 2.0 with LLVM exceptions — openmp-LLVM-LICENSE.txt
+    third_party/openmp.xcframework, required by ncnn's OpenMP build.
+
+  Handwritten (HCCR engine)
+    https://github.com/Ismantic/Handwritten
+    Apache 2.0 — handwritten-APACHE-2.0.txt
+    The C/C++ preprocessing and ncnn runner this app ports
+    (hanviet/Native/*). The bundled model (model.ncnn.param/.bin,
+    charset.json, 9,574 classes) was trained separately for this app with
+    that pipeline.
+
+OTHER
+
+  SQLite — bundled by iOS (libsqlite3), public domain.
+  NLTokenizer, WKWebView, SwiftUI — Apple system frameworks, not third party.

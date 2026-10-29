@@ -29,6 +29,7 @@ HOST_SUITES=(
   stroke_data_test
   character_data_test
   input_search_test
+  licenses_test
 )
 
 # name | launch arguments | console pattern that means PASS
@@ -41,6 +42,8 @@ SIM_CHECKS=(
   "sim_smallink|-HCCRSmallInkTest|\[HCCR-SMALLINK\] top=.* -> PASS"
   "sim_input|-HCCRInputTest phong|\[HCCR-INPUT\] text=phong .*hanviet=[1-9]"
   "sim_lookup|-HCCRALookupTest|\[HCCR-LOOKUP\] text=[^ ]+ cards=[1-9]"
+  "sim_history|-HCCRHistoryTest|\[HCCR-HISTORY\] entries=2 focused=no"
+  "sim_licenses|-HCCRSettingsTest licenses|\[HCCR-SETTINGS\] pushed licenses=yes"
 )
 
 BUNDLE_ID=com.tontran76.hanviet

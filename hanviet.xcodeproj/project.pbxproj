@@ -10,7 +10,7 @@
 		681383033075A9370055628F /* ncnn.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 681383013075A9370055628F /* ncnn.xcframework */; };
 		681383043075A9370055628F /* openmp.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 681383023075A9370055628F /* openmp.xcframework */; };
 		681383053075A9370055628F /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 681383063075A9370055628F /* libsqlite3.tbd */; };
-		681383093075A9370055628F /* HanziWriter in Frameworks */ = {isa = PBXBuildFile; productRef = 681383083075A9370055628F /* HanziWriter */; };
+		681383093075A9370055628F /* HanziWriterKit in Frameworks */ = {isa = PBXBuildFile; productRef = 681383083075A9370055628F /* HanziWriterKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -35,7 +35,7 @@
 				681383033075A9370055628F /* ncnn.xcframework in Frameworks */,
 				681383043075A9370055628F /* openmp.xcframework in Frameworks */,
 				681383053075A9370055628F /* libsqlite3.tbd in Frameworks */,
-				681383093075A9370055628F /* HanziWriter in Frameworks */,
+				681383093075A9370055628F /* HanziWriterKit in Frameworks */,
 			);
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -86,7 +86,7 @@
 			);
 			name = hanviet;
 			packageProductDependencies = (
-				681383083075A9370055628F /* HanziWriter */,
+				681383083075A9370055628F /* HanziWriterKit */,
 			);
 			productName = hanviet;
 			productReference = 6813823F3075A9370055628F /* hanviet.app */;
@@ -117,7 +117,7 @@
 			mainGroup = 681382363075A9370055628F;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				681383073075A9370055628F /* XCLocalSwiftPackageReference "Packages/hanziwriter-swift" */,
+				681383073075A9370055628F /* XCLocalSwiftPackageReference "../hanziwriter-kit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 681382403075A9370055628F /* Products */;
@@ -438,17 +438,17 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		681383073075A9370055628F /* XCLocalSwiftPackageReference "Packages/hanziwriter-swift" */ = {
+		681383073075A9370055628F /* XCLocalSwiftPackageReference "../hanziwriter-kit" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = "Packages/hanziwriter-swift";
+			relativePath = "../hanziwriter-kit";
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		681383083075A9370055628F /* HanziWriter */ = {
+		681383083075A9370055628F /* HanziWriterKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 681383073075A9370055628F /* XCLocalSwiftPackageReference "Packages/hanziwriter-swift" */;
-			productName = HanziWriter;
+			package = 681383073075A9370055628F /* XCLocalSwiftPackageReference "../hanziwriter-kit" */;
+			productName = HanziWriterKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
