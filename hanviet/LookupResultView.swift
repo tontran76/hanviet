@@ -1153,6 +1153,15 @@ private struct StrokeAnimationBox: View {
         // gray cannot serve both appearances: a light one vanishes on the dark
         // square fill, a dark one on the light fill.
         options.outlineColor = colorScheme == .dark ? "#4A4A4E" : "#E5E5EA"
+        // Pace. hanzi-writer's `strokeAnimationSpeed` is a multiplier (1 = its
+        // default, 2 = twice as fast), so 0.7 draws each stroke in about 1.4×
+        // the time — at 1 the pen moved faster than an eye can follow the joins
+        // on a 240 pt square. The gaps grow with it: a slightly longer beat
+        // between strokes, and a little more air before the loop restarts, so
+        // the replay reads as a hand writing rather than a flicker.
+        options.strokeAnimationSpeed = 0.7
+        options.delayBetweenStrokes = 400
+        options.delayBetweenLoops = 2200
 
         let controller = HanziWriterController(provider: StrokeCharDataProvider(),
                                                options: options)

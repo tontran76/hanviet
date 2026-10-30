@@ -131,11 +131,15 @@ PY
 # xcodebuild's incremental database occasionally goes stale: it reports
 # "BUILD SUCCEEDED" without compiling anything while the sources are newer
 # than the product, which silently keeps reinstalling the previous binary.
+# The sibling HanziWriterKit package counts as a source too — a stale app there
+# means new Swift but an old binary, which shows up as JS that "is not a
+# function" (the page resource updates, the controller does not).
 stale_build_database() {
   local binary="$1/hanviet.debug.dylib"   # Debug builds keep the code here
   [[ -f "$binary" ]] || binary="$1/hanviet"
   grep -qE 'SwiftCompile|CompileSwiftSources' "$BUILD_LOG" && return 1
-  [[ -n "$(find hanviet -name '*.swift' -newer "$binary" -print -quit 2>/dev/null)" ]]
+  [[ -n "$(find hanviet ../hanziwriter-kit/Sources \
+              -name '*.swift' -newer "$binary" -print -quit 2>/dev/null)" ]]
 }
 
 # Builds the app for the running simulator, installs it, echoes the .app path.

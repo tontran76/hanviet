@@ -466,7 +466,18 @@ CDN chain) in `hanviet/LookupResultView.swift`:
   the single `animatedCharacter` selection): a bottom sheet with a `.medium`
   detent that mounts one web view — a large square replaying the strokes on
   a loop in bright orange over a gray outline, with an orange ring — and
-  dismisses by drag-down or Done, which unmounts the web view. This
+  dismisses by drag-down or Done, which unmounts the web view. The pace is
+  tuned in `StrokeAnimationBox.mount()` through the kit's options:
+  `strokeAnimationSpeed = 0.7` (hanzi-writer's multiplier — 1 is its default, so
+  each stroke takes ~1.4× as long), `delayBetweenStrokes = 400` and
+  `delayBetweenLoops = 2200`; the kit logs the exact JSON it sends to the page
+  as `[HCCR-KIT] window.hw.configure(…)` in DEBUG builds, which is the fastest
+  way to check the pacing took effect. Colours follow the kit's rule described
+  in its README: `strokeColor`/`radicalColor` are the *resting* colours an
+  animation returns to, and the animation's own colour is passed per call — an
+  animation colour must never be pushed through the resting setter, or every
+  later stroke keeps it (the bug that made a traced stroke in the learner stay
+  orange). This
   replaces the old per-box focus, so the app mounts one web view per
   animation instead of one per character box; switching word cards dismisses
   the sheet (`revalidateAnimation`). The web view renders with hit testing
