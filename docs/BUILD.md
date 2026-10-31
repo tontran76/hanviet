@@ -58,9 +58,6 @@ hanviet/
 ├── third_party/                    # NOT in the synced group (vendored, gitignored)
 │   ├── ncnn.xcframework            # ncnn-20260526-apple.zip (CPU-only)
 │   └── openmp.xcframework          # required: ncnn references omp_* symbols
-├── ../hanziwriter-kit/             # sibling checkout, NOT inside this repo:
-│   ├── Package.swift               #   HanziWriterKit, our SwiftPM package (3.8)
-│   └── Sources/HanziWriterKit/     #   WKWebView bridge, ink canvas, page + JS
 ├── scripts/fetch_ncnn.sh           # downloads/unzips both xcframeworks
 ├── scripts/fetch_dictionary.sh     # refreshes dictionary.db (see 3.7)
 ├── scripts/gen_sqlite.py           # CVDICT + hanviet.csv + word freq -> db
@@ -418,17 +415,20 @@ scripts/fetch_dictionary.sh --update --dir ~/git/CVDICT   # local CVDICT.u8
 
 The lookup screen's stroke-order popup embeds **HanziWriterKit** — our own
 WKWebView bridge around `hanzi-writer.js`, the same package the han-viet-learner
-app uses, kept in its own repository at `../hanziwriter-kit` and added as the
-project's only SwiftPM dependency:
+app uses, from
+<https://github.com/tontran76/hanziwriter-kit> — added as the project's only
+SwiftPM dependency:
 
 | Object | Value |
 |---|---|
-| `XCLocalSwiftPackageReference` (68138307) | `relativePath = ../hanziwriter-kit` — the shared package (a sibling checkout) |
+| `XCRemoteSwiftPackageReference` (68138307) | `repositoryURL = https://github.com/tontran76/hanziwriter-kit`, `kind = upToNextMajorVersion`, `minimumVersion = 0.1.0` |
 | `XCSwiftPackageProductDependency` (68138308) | product `HanziWriterKit`, in the target's `packageProductDependencies` |
 | `PBXBuildFile` (68138309) | product reference in the `PBXFrameworksBuildPhase` (6813823C) |
 
-It is a *local* package, so resolution needs no network and there is no
-`Package.resolved`.
+The resolved revision is pinned in
+`hanviet.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`
+(committed), so a checkout builds the same bridge the other app does. Resolution
+needs network the first time; after that Xcode uses its package cache.
 
 **Why the kit and not `hanziwriter-swift`:** this app used to vendor
 `pepebecker/hanziwriter-swift` 0.1.0 — an older wrapper with no license
@@ -623,7 +623,7 @@ attribution list*, and says what each component is used for.
 | Unihan 18.0.0 (Unicode) | Unicode License v3 | `kRSUnicode` radicals, stroke counts, `kMandarin` |
 | BabelStone IDS.TXT 16.0 | free use, no attribution required | character parts |
 | Hanzi Writer (JS) | MIT | the stroke-order animation |
-| HanziWriterKit (`../hanziwriter-kit`) | our own code | the WKWebView bridge |
+| HanziWriterKit (`tontran76/hanziwriter-kit`) | MIT | the WKWebView bridge |
 | ncnn (Tencent) | BSD 3-Clause (+ zlib/BSD-2 components) | the NN runtime |
 | libomp (LLVM) | Apache 2.0 with LLVM exceptions | OpenMP runtime ncnn links against |
 | Handwritten (`Ismantic/Handwritten`) | Apache 2.0 | the C/C++ preprocessing + ncnn runner this app ports |
@@ -935,7 +935,10 @@ exit if anything failed). `--sim` adds the eight DEBUG launch-argument checks �
 it builds and installs the app first, on the booted simulator (booting the
 first available iPhone when none is running; `SIM_DEVICE=<name|UDID>` picks
 another), then waits for each hook's `[HCCR-…] -> PASS` line with
-`SIM_TIMEOUT` (default 60 s) per check:
+`SIM_TIMEOUT` (default 60 s) per check. With `--sim` the build happens first and
+the host suites follow, because `licenses_test` compares the *shipped* resources
+with what is on disk — it needs the product these sources produce, not the
+previous build's:
 
 ```bash
 scripts/test_all.sh --list          # the 9 host suites + 8 simulator checks
@@ -997,6 +1000,12 @@ built `hanviet.app` is present (the newest in DerivedData, or the path given as
 lookup and compares it to the file on disk byte for byte. That is what catches
 the one easy mistake here: a text added to `hanviet/Licenses/` that the release
 build never copied into the bundle.
+
+The app's **own** code is MIT (`LICENSE` at the repo root, © 2026 tontran76);
+that license covers the Swift/C/C++/ObjC++ sources, the scripts and these docs,
+not the bundled data or binaries — CVDICT stays CC BY-SA 4.0 (so
+`dictionary.db`, a derivative, does too), and the rest keep the terms listed in
+§3.10.1.
 
 `scripts/segmenter_test.sh` compiles the production `Segmenter.swift`,
 `ScriptDetector.swift`, `DictionaryDatabase.swift` and `LookupSession.swift`

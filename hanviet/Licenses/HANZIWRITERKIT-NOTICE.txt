@@ -1,15 +1,36 @@
-HanziWriterKit — our own hanzi-writer bridge
+HanziWriterKit — our hanzi-writer bridge
 
-Source: https://github.com/<you>/hanziwriter-kit (a local Swift package at
-../hanziwriter-kit, shared with the han-viet-learner app)
-Written by: this project — not a third-party dependency
+Source: https://github.com/tontran76/hanziwriter-kit (a SwiftPM dependency,
+shared with the han-viet-learner app)
+License: MIT — Copyright (c) 2026 tontran76 (full text below)
 
 HanziWriterKit is the WKWebView bridge this app uses for stroke-order
 animation: it hosts the bundled hanzi-writer JavaScript, keeps the scripting
 interface in one place and lets the host supply stroke data from wherever it
-lives (here: stroke_data.db, with a CDN fallback). It has no license of its own
-because it is our code.
+lives (here: stroke_data.db, with a CDN fallback).
 
-What it does bundle is hanzi-writer itself — MIT, © 2014 David Chanin, see
-hanzi-writer-MIT.txt — and the stroke outlines it draws come from
-hanzi-writer-data under the Arphic Public License (ARPHICPL.txt).
+What it bundles, under separate terms: hanzi-writer itself — MIT, © 2014 David
+Chanin, see hanzi-writer-MIT.txt — and the stroke outlines it draws, which come
+from hanzi-writer-data under the Arphic Public License (ARPHICPL.txt).
+
+MIT License
+
+Copyright (c) 2026 tontran76
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

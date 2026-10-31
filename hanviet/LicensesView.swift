@@ -51,7 +51,7 @@ struct LicensesView: View {
               detail: "MIT · the stroke-order animation"),
         Entry(id: "HANZIWRITERKIT-NOTICE.txt",
               title: "HanziWriterKit (our bridge)",
-              detail: "Our own Swift bridge · wraps hanzi-writer (MIT)"),
+              detail: "MIT · wraps hanzi-writer (MIT)"),
         Entry(id: "ncnn-LICENSE.txt",
               title: "ncnn",
               detail: "BSD 3-Clause · the neural-network runtime"),

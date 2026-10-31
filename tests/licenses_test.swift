@@ -93,8 +93,11 @@ if appPath.isEmpty {
                                   encoding: .utf8)) ?? ""
         let loaded = load(id)
         check(loaded == onDisk,
-              loaded == nil ? "\(id) loads from the app bundle"
-                            : "\(id) loads from the app bundle unchanged")
+              loaded == nil
+                ? "\(id) loads from the app bundle"
+                : "\(id) loads from the app bundle unchanged "
+                  + "(a mismatch can also mean the app predates the edit — "
+                  + "rebuild it)")
     }
 } else {
     check(false, "app bundle at \(appPath) could not be opened")

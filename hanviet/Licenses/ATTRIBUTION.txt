@@ -52,8 +52,9 @@ DESIGN / MODEL
     Runs inside the stroke-order web view.
 
   HanziWriterKit
-    ../hanziwriter-kit (our own package, shared with han-viet-learner)
-    Our code, no third-party license — HANZIWRITERKIT-NOTICE.txt
+    https://github.com/tontran76/hanziwriter-kit (SwiftPM dependency,
+    shared with han-viet-learner)
+    MIT — HANZIWRITERKIT-NOTICE.txt
     The WKWebView bridge: page load, char data, quiz, animation.
 
   ncnn

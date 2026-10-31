@@ -131,9 +131,10 @@ PY
 # xcodebuild's incremental database occasionally goes stale: it reports
 # "BUILD SUCCEEDED" without compiling anything while the sources are newer
 # than the product, which silently keeps reinstalling the previous binary.
-# The sibling HanziWriterKit package counts as a source too — a stale app there
-# means new Swift but an old binary, which shows up as JS that "is not a
-# function" (the page resource updates, the controller does not).
+# A checkout of HanziWriterKit next door counts as a source too (it is a remote
+# package now, so this is skipped where the sibling does not exist) — a stale
+# package build means new Swift but an old binary, which shows up as JS that
+# "is not a function" (the page resource updates, the controller does not).
 stale_build_database() {
   local binary="$1/hanviet.debug.dylib"   # Debug builds keep the code here
   [[ -f "$binary" ]] || binary="$1/hanviet"
@@ -295,9 +296,6 @@ selected() {
 }
 
 echo "hanviet tests"
-for suite in "${HOST_SUITES[@]}"; do
-  selected "$suite" && run_host_suite "$suite"
-done
 
 SIM_SELECTED=()
 for spec in "${SIM_CHECKS[@]}"; do
@@ -329,6 +327,16 @@ if ((WANT_SIM == 1)) && ((${#SIM_SELECTED[@]} > 0)); then
     exit 1
   fi
   echo "app $app"
+fi
+
+# The host suites run after the build (when --sim prepared it): licenses_test
+# compares the shipped resources with what is on disk, so it needs the product
+# these sources produce rather than the previous build's.
+for suite in "${HOST_SUITES[@]}"; do
+  selected "$suite" && run_host_suite "$suite"
+done
+
+if ((WANT_SIM == 1)) && ((${#SIM_SELECTED[@]} > 0)); then
   for spec in "${SIM_SELECTED[@]}"; do
     run_sim_check "$spec"
   done

@@ -1,0 +1,15 @@
+{
+  "originHash" : "b015b49931c79568256032c7abc0a8a8595bba7f10e0be9690afb4a5d93c7925",
+  "pins" : [
+    {
+      "identity" : "hanziwriter-kit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/tontran76/hanziwriter-kit",
+      "state" : {
+        "revision" : "55e2832900cf0ef79c9331eb1a5db847e7f3458d",
+        "version" : "0.1.1"
+      }
+    }
+  ],
+  "version" : 3
+}
