@@ -13,10 +13,12 @@
 //    strokes: the first touch only asks the owner to dismiss the keyboard, and
 //    the whole gesture is swallowed. No stroke can therefore ever span a
 //    keyboard-driven resize of the canvas.
-//  * `CanvasRenderer.image(for:size:)` reproduces what the user sees (white
+//  * `CanvasRenderer.image(for:size:)` reproduces what the user *drew* (white
 //    paper, black round-cap strokes at the drawn pen width) for the native
 //    preprocessing — see docs/BUILD.md §3.6 for what that pen width means to
-//    the recognizer.
+//    the recognizer. That raster never follows the appearance; only the
+//    on-screen palette does (`CanvasPalette`), so a dark canvas still feeds the
+//    engine the white-paper/black-ink image it was trained on.
 //
 
 import SwiftUI
@@ -77,6 +79,41 @@ enum CanvasRenderer {
     }
 }
 
+/// On-screen colors of the drawing surface.
+///
+/// Only what the *user* sees follows the appearance: `CanvasRenderer` keeps
+/// rasterizing white paper + black ink whatever the scheme is, because that is
+/// what the engine was trained on (docs/BUILD.md §3.6). In dark mode the paper
+/// becomes a raised near-black surface and the ink near-white — a dark canvas
+/// that kept black ink would show nothing at all.
+enum CanvasPalette {
+    /// The paper: `Color.white` in light mode; in dark mode a shade above the
+    /// page (`systemGroupedBackground`, i.e. pure black), so the canvas still
+    /// reads as a raised card.
+    static func paper(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color(white: 0.12) : .white
+    }
+
+    /// The ink: black in light mode, near-white in dark mode (pure white on a
+    /// near-black page is harsher than black on white).
+    static func ink(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color(white: 0.94) : .black
+    }
+
+    /// The four dashed guide strokes. The light-mode gray disappears into the
+    /// dark paper, so dark mode uses translucent white at a similar contrast.
+    static func guides(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.22) : Color.gray.opacity(0.25)
+    }
+
+    /// Drop shadow behind the paper. A black shadow has nothing to darken on the
+    /// dark page, so it is dropped there and the paper's border
+    /// (`Color(.separator)`) does the separating instead.
+    static func shadow(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? .clear : .black.opacity(0.08)
+    }
+}
+
 struct DrawingCanvas: View {
     @Binding var collector: StrokeCollector
     /// Defaults to the same constant the rasterizer uses, so a call site that
@@ -98,6 +135,11 @@ struct DrawingCanvas: View {
     /// Set on the first touch of a locked gesture and cleared when it lifts, so
     /// the rest of *that* gesture stays swallowed even after focus is resigned.
     @State private var unlockTapActive = false
+
+    /// The appearance the paper and ink follow (`CanvasPalette`). Reading it as
+    /// an environment value re-renders the canvas when the system switches
+    /// scheme, so a canvas drawn in light mode is re-inked in dark mode.
+    @Environment(\.colorScheme) private var colorScheme
 
     private let debounceNanoseconds: UInt64 = 200_000_000  // 0.2 s
 
@@ -184,17 +226,18 @@ struct DrawingCanvas: View {
         guides.addLine(to: CGPoint(x: size.width, y: size.height))
         guides.move(to: CGPoint(x: size.width, y: 0))
         guides.addLine(to: CGPoint(x: 0, y: size.height))
-        context.stroke(guides, with: .color(.gray.opacity(0.25)),
+        context.stroke(guides, with: .color(CanvasPalette.guides(for: colorScheme)),
                        style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
     }
 
     private func draw(_ stroke: Stroke, in context: inout GraphicsContext) {
         guard let first = stroke.points.first else { return }
+        let ink = CanvasPalette.ink(for: colorScheme)
         if stroke.points.count == 1 {
             let radius = strokeWidth / 2
             let rect = CGRect(x: first.x - radius, y: first.y - radius,
                               width: radius * 2, height: radius * 2)
-            context.fill(Path(ellipseIn: rect), with: .color(.black))
+            context.fill(Path(ellipseIn: rect), with: .color(ink))
             return
         }
         var path = Path()
@@ -202,7 +245,7 @@ struct DrawingCanvas: View {
         for point in stroke.points.dropFirst() {
             path.addLine(to: point)
         }
-        context.stroke(path, with: .color(.black),
+        context.stroke(path, with: .color(ink),
                        style: StrokeStyle(lineWidth: strokeWidth,
                                           lineCap: .round,
                                           lineJoin: .round))

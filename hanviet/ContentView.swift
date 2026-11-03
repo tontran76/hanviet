@@ -286,7 +286,7 @@ final class RecognitionModel: ObservableObject {
     /// it — for the hint under the text box; nil when there is nothing to say.
     var inputHint: String? {
         if inputScript.isRomanized {
-            return "Enter Pinyin or Hán-Việt"
+            return "Enter Pinyin or Hán Việt"
         }
         return inputScript.problem?.message
     }
@@ -978,6 +978,11 @@ struct ContentView: View {
     /// `DrawingCanvas.isLocked`): a tap only dismisses the keyboard.
     @FocusState private var textFocused: Bool
 
+    /// The appearance the canvas paper follows (`CanvasPalette`): white in light
+    /// mode, a raised near-black card in dark mode. The strokes drawn on it are
+    /// re-inked the same way inside `DrawingCanvas`.
+    @Environment(\.colorScheme) private var colorScheme
+
     /// Presents the settings sheet (diagnostics, about, licenses).
     @State private var showSettings = false
 
@@ -1209,7 +1214,7 @@ struct ContentView: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Hán-Việt Tự Điển")
+                Text("Hán Việt Tự Điển")
                     .font(.title2.weight(.semibold))
                 Text("Offline HCCR model · Phồn & giản thể")
                     .font(.caption)
@@ -1358,9 +1363,13 @@ struct ContentView: View {
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: 520)
         .background(
+            // The paper follows the appearance (`CanvasPalette`) — a dark canvas
+            // in dark mode — while the raster fed to the engine stays white
+            // (see `CanvasRenderer`). `.clear` in dark mode: a black shadow has
+            // nothing to darken on the black page.
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color.white)
-                .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
+                .fill(CanvasPalette.paper(for: colorScheme))
+                .shadow(color: CanvasPalette.shadow(for: colorScheme), radius: 8, y: 3)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)

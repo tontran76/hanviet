@@ -287,6 +287,18 @@ grayscale image the engine takes: white paper, black round-cap strokes, drawn at
 the same pen width the user draws with (`RecognitionModel.strokeWidth`, **12 pt**
 — it was 14 pt until 2026-10-24).
 
+That raster **never follows the appearance** — but what the user draws on does.
+`CanvasPalette` (same file) picks the on-screen paper, ink, guide lines and card
+shadow per scheme: white paper with black ink in light mode, a raised `#1F1F1F`
+(white 12 %) card with near-white ink (white 94 %) in dark mode, so a stroke
+stays as legible there as black on white out of it (black ink on a dark canvas
+would show nothing). The light-mode gray guides disappear into the dark paper, so
+dark mode draws them in translucent white, and the card's drop shadow is dropped
+altogether — a black shadow has nothing to darken on the black page — leaving the
+`Color(.separator)` border to separate the canvas from the page. Only the
+*display* changes: the engine still gets white paper + black ink, so recognition
+is bit-for-bit the same in both appearances.
+
 That pen width matters more than it looks. The engine's input is the ink's
 *bounding box* scaled to a 56 px square (`preprocess.c`), so what the model sees
 is the pen width **relative to the character**, not in points — and that ratio
