@@ -199,12 +199,14 @@ struct SegmenterTest {
             print("9) Frequent words per character (dictionary.db)")
             // -----------------------------------------------------------
             let top = database.phrases(for: "学")
-            expect(top.count == 10,
-                   "学 carries a ten-word list (got \(top.count))")
+            expect(top.count == 50,
+                   "学 carries a fifty-word list (got \(top.count))")
             expect(top.first == "学生" && top.contains("学习"),
                    "学's list leads with 学生 and includes 学习 (got \(top))")
             expect(database.phrases(for: "学", limit: 3) == Array(top.prefix(3)),
                    "limit truncates the list (got \(database.phrases(for: "学", limit: 3)))")
+            expect(database.phrases(for: "学", limit: 100) == top,
+                   "a limit past the stored list returns the whole list")
             expect(database.phrases(for: "龘").isEmpty,
                    "a character with no listed words -> empty list")
             expect(database.phrases(for: "").isEmpty,
@@ -217,7 +219,7 @@ struct SegmenterTest {
             // The character breakdown carries the same list, pre-resolved.
             let characters = session.words.first?.characters ?? []
             expect(characters.first?.phrases.map(\.text) == top,
-                   "学's box carries the same ten words (got \(characters.first?.phrases.map(\.text) ?? []))")
+                   "学's box carries the same fifty words (got \(characters.first?.phrases.map(\.text).count ?? 0))")
             expect(characters.first?.phrases.first?.entries.first != nil,
                    "listed words arrive pre-resolved (no lookup on tap)")
 

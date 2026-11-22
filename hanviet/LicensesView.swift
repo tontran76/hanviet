@@ -33,7 +33,7 @@ struct LicensesView: View {
               detail: "MIT · the Hán-Việt readings"),
         Entry(id: "BCC-WORD-FREQ-ATTRIBUTION.txt",
               title: "BCC word frequency list",
-              detail: "Beijing Language and Culture University · candidate ranking"),
+              detail: "Beijing Language and Culture University · ranking, frequent words"),
         Entry(id: "ARPHICPL.txt",
               title: "hanzi-writer-data (stroke outlines)",
               detail: "Arphic Public License · stroke order, Make Me a Hanzi"),

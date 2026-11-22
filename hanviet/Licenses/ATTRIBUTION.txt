@@ -23,7 +23,8 @@ DATA
   BCC word frequency list
     https://bcc.blcu.edu.cn/ (Beijing Language and Culture University)
     No license declared — BCC-WORD-FREQ-ATTRIBUTION.txt
-    Only the `freq` ranking column of dictionary.db.
+    The `freq` ranking column and the per-character frequent-word lists
+    (top 50) in dictionary.db.
 
   hanzi-writer-data 2.0.0
     https://github.com/chanind/hanzi-writer-data (David Chanin);

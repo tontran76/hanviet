@@ -33,14 +33,16 @@ final class RecognitionModel: ObservableObject {
     /// when rasterizing it for the model — the two must match so that what you
     /// see is exactly what gets recognized. Change it in one place only.
     ///
-    /// 14 -> 12 pt (2026-10-24: a slightly finer pen, as asked). The ratio that
-    /// decides recognition is pen/character-height (see docs/BUILD.md §3.6): at
-    /// 12 pt a character spanning half the 370 pt canvas is 6.5 % (was 7.6 %),
-    /// and small writing — a third of the canvas — drops from 12.6 % to 9.8 %,
-    /// which is where the old width started merging strokes (a hand-drawn 中 that
-    /// size read 中 55 % / 申 33 %). The thin end is not a risk: the sweep in
-    /// §3.6 is flat from 3.5 % to 8 %.
-    static let strokeWidth: CGFloat = 12
+    /// 14 -> 12 -> 10 pt (2026-11-19: a little finer still, as asked). The
+    /// ratio that decides recognition is pen/character-height (see
+    /// docs/BUILD.md §3.6): at 10 pt a character spanning half the 370 pt
+    /// canvas is 5.4 % (was 6.5 % at 12 pt, 7.6 % at 14 pt), and small
+    /// writing — a third of the canvas — is 8.1 % (12.6 % at 14 pt, which is
+    /// where strokes started merging: a hand-drawn 中 that size read
+    /// 中 55 % / 申 33 %). The sweep in §3.6 is flat from 3.5 % to 8 %; a
+    /// quarter of the canvas is 10.8 %, the first size where the models read
+    /// blobs (呻/申). Half a canvas or more is solid.
+    static let strokeWidth: CGFloat = 10
 
     /// Hard cap on the input text: keeps the lookup screen's card row (one
     /// card per segmented word) a reasonable width — see LookupResultView.

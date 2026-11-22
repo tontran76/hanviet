@@ -96,8 +96,9 @@ nonisolated struct WordCharacter: Identifiable, Hashable, Sendable {
     let script: ChineseScript
     /// One row per pronunciation, in DB order; empty = no entry at all.
     let entries: [DictEntry]
-    /// This character's most frequent CVDICT words, most frequent first —
-    /// the list the box expands. Empty when the frequency list has none.
+    /// This character's most frequent CVDICT words, most frequent first — the
+    /// list the box expands (up to 50, see scripts/gen_sqlite.py). Empty when
+    /// the frequency list has none.
     let phrases: [PhraseWord]
     /// The character's radical, stroke counts and parts, resolved up front
     /// like everything else (nil when character_data.db has no row for it).

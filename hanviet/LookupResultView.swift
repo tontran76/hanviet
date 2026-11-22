@@ -324,7 +324,8 @@ private struct HanBox: View {
     var structure: CharacterStructure?
 
     /// How many words the collapsed list shows — enough to be useful at a
-    /// glance, short enough to keep the box compact.
+    /// glance, short enough to keep the box compact. The box expands to the
+    /// whole list (up to 50 words, see scripts/gen_sqlite.py).
     private static let collapsedPhraseCount = 3
 
     /// Edge length of the header's square glyph, in points — the same

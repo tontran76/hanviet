@@ -190,8 +190,10 @@ nonisolated struct DictionaryDatabase: Sendable {
     /// the list a character box expands. Empty when the character has none.
     /// One query: the list is precomputed per character onto its
     /// single-character rows (see scripts/gen_sqlite.py), so expanding a box
-    /// never blocks on a frequency scan.
-    func phrases(for character: String, limit: Int = 10) -> [String] {
+    /// never blocks on a frequency scan. The build keeps up to
+    /// `PHRASES_PER_CHAR` (50) words and this default hands all of them back;
+    /// `limit` is only a caller-side trim.
+    func phrases(for character: String, limit: Int = 50) -> [String] {
         guard !character.isEmpty else { return [] }
         var words: [String] = []
         walk("SELECT phrases FROM entries WHERE simplified = ? "

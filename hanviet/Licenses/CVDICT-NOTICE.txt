@@ -13,9 +13,9 @@ inaccurate.
 
 Changes made for this app: the dictionary is converted to SQLite
 (hanviet/Dictionary/dictionary.db, 122,596 entries) by scripts/gen_sqlite.py,
-which adds the lookup keys (`pinyin_key`, `hanviet_key`), the BCC frequency
-column and the Hán-Việt readings from hanviet-pinyin-wordlist. Headword text and
-the Vietnamese glosses themselves are unchanged.
+which adds the lookup keys (`pinyin_key`, `hanviet_key`), the BCC frequency and
+frequent-word data, and the Hán-Việt readings from hanviet-pinyin-wordlist.
+Headword text and the Vietnamese glosses themselves are unchanged.
 
 Because CVDICT is CC BY-SA 4.0, the database shipped in this app remains under
 that license.

@@ -40,7 +40,7 @@ hanviet/
 │   │   └── …                       # one file per row of the Licenses screen
 │   ├── Dictionary/
 │   │   └── dictionary.db           # CVDICT + Hán-Việt + word freq + search
-│   │                                #   keys (24 MB, committed, see 3.7, 3.9,
+│   │                                #   keys (25 MB, committed, see 3.7, 3.9,
 │   │                                #   and 3.12)
 │   ├── StrokeData/
 │   │   └── stroke_data.db          # stroke order (37 MB, committed, see 3.8)
@@ -284,8 +284,8 @@ so the startup screen itself can be screenshotted.
 
 `CanvasRenderer` (in `hanviet/DrawingCanvas.swift`) turns the strokes into the
 grayscale image the engine takes: white paper, black round-cap strokes, drawn at
-the same pen width the user draws with (`RecognitionModel.strokeWidth`, **12 pt**
-— it was 14 pt until 2026-10-24).
+the same pen width the user draws with (`RecognitionModel.strokeWidth`, **10 pt**
+— it was 12 pt until 2026-11-19 and 14 pt until 2026-10-24).
 
 That raster **never follows the appearance** — but what the user draws on does.
 `CanvasPalette` (same file) picks the on-screen paper, ink, guide lines and card
@@ -320,21 +320,23 @@ training repo, not an app-pipeline issue.
 the cliff: past ~9 % the strokes merge and the model reads the blobs —
 中 → 申, 口 → 田, 日 → 目.)
 
-At 12 pt (14 pt before 2026-10-24) that cliff only comes into reach for small
-writing: a character as tall as a third of the 370 pt canvas is 9.8 % pen (it was
-12.6 %, where a hand-drawn 中 scored 中 55 % / 申 33 %), and at a quarter of the
-canvas it is 13 % (the models read 呻/申). Half a canvas or more is ≤ 6.5 % and
-solid. So the raster is drawn at the user's pen width as-is — no adjustment. A
-`RasterPen` cap at 5 % of the ink was implemented and then removed again: the
-reported 中 → 申 failure turned out to be the unpainted raster edge below, not the
-pen, and the app tests solidly at the sizes people actually write at.
+At 10 pt (12 pt before 2026-11-19, 14 pt before 2026-10-24) that cliff only comes
+into reach for small writing: a character as tall as a third of the 370 pt canvas
+is 8.1 % pen (9.8 % at 12 pt; 12.6 % at 14 pt, where a hand-drawn 中 scored
+中 55 % / 申 33 %), and at a quarter of the canvas it is 10.8 % (the models read
+呻/申). Half a canvas or more is ≤ 5.4 % and solid. So the raster is drawn at the
+user's pen width as-is — no adjustment. A `RasterPen` cap at 5 % of the ink was
+implemented and then removed again: the reported 中 → 申 failure turned out to be
+the unpainted raster edge below, not the pen, and the app tests solidly at the
+sizes people actually write at.
 
 Measured with the built-in `-HCCRAutoStrokeTest` (it draws a fixed 十 and reports
-the candidate row): 14 pt → 十 92 %, 12 pt → 十 83 %. Same answer, a little less
-certainty, which is expected — the test glyph is now thinner than the pen the
-training corpus centres on. If the thinner pen ever costs real accuracy on the
-phone, this is the number to check first, and `RecognitionModel.strokeWidth` is
-the one-line revert.
+the candidate row): 14 pt → 十 92 %, 12 pt → 十 83 %. Same answer, less certainty
+each time, which is expected — the test glyph is thinner than the pen the
+training corpus centres on. The 10 pt pen has not been re-measured yet (that
+check needs a simulator, see `scripts/test_all.sh --sim sim_stroke`); if it costs
+real accuracy on the phone, that is the number to look at first, and
+`RecognitionModel.strokeWidth` is the one-line revert.
 
 `RasterCanvas.pixelSize(for:)` handles the other half of the rasterization: the
 canvas is **rounded up to whole pixels** before rendering. The layout hands the
@@ -533,7 +535,7 @@ resolves both with the same query that fetches the headword:
 | Column | Contents | Consumed by |
 |---|---|---|
 | `hanviet` | the entry's Sino-Vietnamese syllables, one per character, `U+001F`-joined (empty = none) | `DictionaryDatabase.fetch`, shown as `學習 xué xí · học tập` |
-| `phrases` | single-character rows only: the ten most frequent multi-character CVDICT words containing that character, `U+001F`-joined, most frequent first | `DictionaryDatabase.phrases(for:)` → `WordCharacter.phrases` |
+| `phrases` | single-character rows only: the fifty most frequent multi-character CVDICT words containing that character (or as many as exist), `U+001F`-joined, most frequent first | `DictionaryDatabase.phrases(for:)` → `WordCharacter.phrases` |
 
 Hán-Việt data: [`ph0ngp/hanviet-pinyin-wordlist`](https://github.com/ph0ngp/hanviet-pinyin-wordlist)
 (**MIT**, © 2024 Phong Phan) — Chinese → Sino-Vietnamese readings keyed by
@@ -558,18 +560,33 @@ Thiều Chửu, CC-CEDICT.
 * Frequent words: the BCC/BLCU multi-domain corpus list (`token,count`, one
   simplified word per line, most frequent first, cached in the gitignored
   `third_party/bcc-word-freq/`) is filtered to multi-character words that
-  exist in CVDICT, then the top ten per character are kept with a bounded
-  heap per character. Every listed word therefore resolves, so its row can
-  always be rendered. The lists ride on the character's own `entries` rows, so
-  a traditional input character finds them through its entry's `simplified`
-  spelling (and a character with no single-character row simply has no list).
+  exist in CVDICT, then the top **50** per character (`PHRASES_PER_CHAR`) are
+  kept with a bounded heap per character. Every listed word therefore
+  resolves, so its row can always be rendered. The lists ride on the
+  character's own `entries` rows, so a traditional input character finds them
+  through its entry's `simplified` spelling (and a character with no
+  single-character row simply has no list).
+* **Build time, not runtime** — deliberate. The corpus is *not* in the app
+  bundle (5.5 MB and, like `freq`, under a licence with no declared terms), so
+  a runtime list would mean shipping it and scanning 122 K rows on every
+  lookup, per character — measured ~7 ms per character on the dev Mac (no
+  index can back a substring match), vs ~0.01 ms for the prebuilt column, and
+  it ranks ties differently. Baking 50 words per character instead costs
+  ~355 KB of phrase TEXT (519,750 characters vs 165,178 at 10) and **~1 MB of
+  database** (25.1 → 26.1 MB on disk), while a lookup stays one indexed query
+  per character (`DictionaryDatabase.phrases(for:)`). Resolving the five-times
+  longer lists adds ~11 ms to a four-character lookup (36.6 → 47.7 ms at `-O`
+  on the dev Mac) — and that work is on the lookup queue, never the main actor.
+  50 is the cap because the list is tap-to-expand: more rows stop being useful
+  long before they stop being free, and a character whose candidates run out
+  simply carries fewer (`习` has 47).
 * Both values are joined with `U+001F` (unit separator) inside their TEXT
   column; `DictionaryDatabase.listField` splits them back out.
-* UI: each character box shows the first three words and expands to all ten
-  on tap (`HanBox.collapsedPhraseCount`). The words arrive resolved on
-  `WordCharacter.phrases`, so expanding is pure view state and never blocks;
-  tapping the box's animation square still drives the stroke animation, and
-  tapping anywhere else in the box toggles the list.
+* UI: each character box shows the first three words and expands to the whole
+  list (up to 50) on tap (`HanBox.collapsedPhraseCount`). The words arrive
+  resolved on `WordCharacter.phrases`, so expanding is pure view state and
+  never blocks; tapping the box's animation square still drives the stroke
+  animation, and tapping anywhere else in the box toggles the list.
 
 ### 3.10 Settings screen (about, licenses, diagnostics) and the history sheet
 
@@ -630,7 +647,7 @@ attribution list*, and says what each component is used for.
 |---|---|---|
 | CVDICT (`ph0ngp/CVDICT`) | CC BY-SA 4.0 | headwords, definitions, Hán-Việt readings; 122,596 entries |
 | hanviet-pinyin-wordlist | MIT | the Hán-Việt reading column |
-| BCC word frequency (BLCU) | none declared — attribution shipped | the `freq` ranking column |
+| BCC word frequency (BLCU) | none declared — attribution shipped | the `freq` ranking column and the frequent-word lists |
 | hanzi-writer-data 2.0.0 | Arphic Public License | stroke outlines/order, 9,510 characters |
 | Unihan 18.0.0 (Unicode) | Unicode License v3 | `kRSUnicode` radicals, stroke counts, `kMandarin` |
 | BabelStone IDS.TXT 16.0 | free use, no attribution required | character parts |
@@ -813,7 +830,7 @@ and **24** for romanised text, which is keystrokes rather than word characters.
 
 Both keys are indexed (`idx_pinyin_key`, `idx_hanviet_key`) and queried as a
 range — `key >= q AND key < q + "\u{10FFFF}"` — so a lookup is an index seek,
-not a scan. Cost: `dictionary.db` 17 MB → **24 MB** (25.1 MB on disk).
+not a scan. Cost: `dictionary.db` 17 MB → **25 MB** (26.1 MB on disk).
 
 **Query** (`DictionaryDatabase.candidates(matching:kind:limit:)`): order by
 *exact key hit first*, then `freq` desc, then shorter spelling, then id — typing

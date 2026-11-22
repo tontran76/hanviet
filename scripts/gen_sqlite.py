@@ -31,7 +31,7 @@ second lookup:
                                     -- ("拜拜[bai2 bai2]" -> "拜拜[bái bái]")
         hanviet     TEXT NOT NULL,  -- Hán-Việt syllables for this reading,
                                     -- U+001F-joined ('' = no reading)
-        phrases     TEXT NOT NULL,  -- single-Han-char rows only: the ten most
+        phrases     TEXT NOT NULL,  -- single-Han-char rows only: the fifty most
                                     -- frequent multi-character dictionary words
                                     -- containing the character, U+001F-joined
         pinyin_key  TEXT NOT NULL,  -- search key: pinyin without tones, spaces
@@ -77,7 +77,12 @@ import unicodedata
 from heapq import heappush, heappushpop
 
 SEP = "\x1f"                 # unit separator: joins list fields inside a cell
-PHRASES_PER_CHAR = 10        # words kept per character for the UI's top list
+PHRASES_PER_CHAR = 50        # words kept per character for the UI's top list.
+                             # Baked in at build time on purpose: the BCC corpus
+                             # is not bundled (5.5 MB) and a runtime scan would
+                             # run per character on every lookup. The whole
+                             # list costs each character row ~200-260 chars,
+                             # i.e. under 1 MB of database for the entire file.
 MIN_WORD_LENGTH = 2          # phrase lists are multi-character words only
 
 # CJK ideographs, matching Segmenter.isHan in the app — the only headword
@@ -324,7 +329,7 @@ def hanviet_key_of(cell: str) -> str:
 
 
 def load_phrases(frequencies: dict, known_words):
-    """Top PHRASES_PER_CHAR frequent multi-character words per character.
+    """Top PHRASES_PER_CHAR (50) frequent multi-character words per character.
 
     `known_words` is the set of multi-character simplified spellings present
     in CVDICT: a word is only listed when the character box can show its
