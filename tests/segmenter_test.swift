@@ -222,6 +222,46 @@ struct SegmenterTest {
                    "学's box carries the same fifty words (got \(characters.first?.phrases.map(\.text).count ?? 0))")
             expect(characters.first?.phrases.first?.entries.first != nil,
                    "listed words arrive pre-resolved (no lookup on tap)")
+            expect(characters.first?.phrases.allSatisfy { $0.script == .simplified } == true,
+                   "学 is decisively Simplified, so its words render in Simplified")
+
+            // A character spelled the same in both scripts (狗, 中) names no
+            // script of its own, so its list reads in Simplified with the
+            // Traditional spelling as the alternate — even when the session's
+            // fallback is Traditional. Its box carries no 简/繁 pill, so a
+            // traditional list would arrive unannounced.
+            let traditionalSession = LookupSession.build(sourceText: "狗",
+                                                          target: .traditional,
+                                                          database: database,
+                                                          characterData: characterData)
+            let dog = traditionalSession.words.first?.characters.first
+            let dogPhrases = dog?.phrases ?? []
+            expect(dog?.script == .traditional,
+                   "the 狗 box itself still falls back to the session target (got \(dog?.script ?? .simplified))")
+            expect(dogPhrases.allSatisfy { $0.script == .simplified },
+                   "狗's frequent words read in Simplified anyway (got \(Set(dogPhrases.map(\.script))))")
+            let huntingDog = dogPhrases.first { $0.text == "猎狗" }
+            expect(huntingDog != nil,
+                   "猎狗 is in 狗's list (got \(dogPhrases.prefix(6).map(\.text)))")
+            expect(huntingDog?.entries.first?.traditional == "獵狗",
+                   "its entry supplies 獵狗 as the alternate the row shows")
+
+            let zhongSession = LookupSession.build(sourceText: "中",
+                                                   target: .traditional,
+                                                   database: database,
+                                                   characterData: characterData)
+            let zhongPhrases = zhongSession.words.first?.characters.first?.phrases ?? []
+            expect(zhongPhrases.allSatisfy { $0.script == .simplified }
+                   && zhongPhrases.contains { $0.text == "中国" },
+                   "中's list leads with 中国 even in a traditional session (got \(zhongPhrases.prefix(3).map(\.text)))")
+
+            let shuo = LookupSession.build(sourceText: "說",
+                                           target: .traditional,
+                                           database: database,
+                                           characterData: characterData)
+            expect(shuo.words.first?.characters.first?.phrases
+                        .allSatisfy { $0.script == .traditional } == true,
+                   "a traditional-only character keeps a traditional word list")
 
             // -----------------------------------------------------------
             print("9b) Per-box script: mixed input labels each box itself")
@@ -281,6 +321,41 @@ struct SegmenterTest {
             } else {
                 print("  skip- character_data.db not supplied — structure run skipped")
             }
+            // -----------------------------------------------------------
+            print("9d) The session carries the text's readings (history)")
+            // -----------------------------------------------------------
+            // `LookupReadings` rides on the session so the history sheet can
+            // record what the lookup already resolved: one reading per card,
+            // in card order, with no second dictionary pass.
+            let xuexi = LookupSession.build(sourceText: "学习",
+                                            target: .simplified,
+                                            database: database,
+                                            characterData: characterData)
+            expect(xuexi.readings.pinyin == "xué xí"
+                   && xuexi.readings.hanviet == "học tập",
+                   "学习's readings ride on the session (got \(xuexi.readings.display))")
+            expect(xuexi.readings.display == "xué xí · học tập",
+                   "the display form joins pinyin and Hán-Việt like the candidate sheet")
+
+            let phrase = LookupSession.build(sourceText: "学习中国",
+                                             target: .simplified,
+                                             database: database,
+                                             characterData: characterData)
+            expect(phrase.readings.pinyin == "xué xí Zhōng guó"
+                   && phrase.readings.hanviet == "học tập trung quốc",
+                   "a two-card lookup reads as one phrase (got \(phrase.readings.display))")
+
+            // CVDICT has headwords with pinyin but no complete Hán-Việt
+            // reading; the session says so instead of inventing one.
+            let pinyinOnly = LookupSession.build(sourceText: "學生",
+                                                 target: .traditional,
+                                                 database: database,
+                                                 characterData: characterData)
+            expect(pinyinOnly.readings.pinyin == "xué sheng"
+                   && pinyinOnly.readings.hanviet.isEmpty
+                   && pinyinOnly.readings.display == "xué sheng",
+                   "a headword without a Hán-Việt reading keeps the pinyin alone (got \(pinyinOnly.readings.display))")
+
         } else {
             print("  skip- dictionary.db not supplied — readings/frequent-word run skipped")
         }
@@ -303,23 +378,47 @@ struct SegmenterTest {
             target: .simplified)
         expect(agreeing.shared == "學" && !agreeing.isPerReading,
                "entries agreeing on one form -> the header carries it (got \(agreeing.shared ?? "-"))")
+        expect(!agreeing.showsOnRow("學"),
+               "the form the header carries is never repeated on a row")
 
         let disagreeing = AlternateForms(
             [entry("發", "发"), entry("髮", "发")], shownAs: "发",
             target: .simplified)
         expect(disagreeing.shared == nil && disagreeing.isPerReading,
                "entries disagreeing -> every row carries its own (got \(disagreeing.values))")
+        expect(disagreeing.showsOnRow("發") && disagreeing.showsOnRow("髮"),
+               "every disagreeing form rides its own row")
+        expect(!disagreeing.showsOnRow("发"),
+               "a form equal to the header's own text stays hidden")
+
+        // 恒: two entries are 恆/恒, the third — the "biến thể" (variant of)
+        // entry — is spelled 恒 in both scripts. The header's corner carries
+        // 恆, and only that one row carries its own 恒: exactly the spelling
+        // a simplified box would otherwise never show.
+        let variantRow = AlternateForms(
+            [entry("恆", "恒"), entry("恆", "恒"), entry("恒", "恒")],
+            shownAs: "恒", target: .simplified)
+        expect(variantRow.shared == "恆" && !variantRow.isPerReading,
+               "恒 -> 恆 at the header's corner (got \(variantRow.values))")
+        expect(!variantRow.showsOnRow("恆"),
+               "the row spelled like the header's corner repeats nothing")
+        expect(variantRow.showsOnRow("恒"),
+               "the variant entry's own 恒 rides its row even though it matches the header text")
 
         let identical = AlternateForms([entry("中", "中")], shownAs: "中",
                                        target: .simplified)
         expect(identical.values.isEmpty && identical.shared == nil
                && !identical.isPerReading,
                "a form equal to the header's own text -> nothing shown")
+        expect(!identical.showsOnRow("中"),
+               "中 shows 中 nowhere, not even on a row")
 
         let typedTraditionally = AlternateForms(
             [entry("學習", "学习")], shownAs: "學習", target: .simplified)
         expect(typedTraditionally.values.isEmpty,
                "input already typed traditionally -> no duplicate (got \(typedTraditionally.values))")
+        expect(!typedTraditionally.showsOnRow("學習"),
+               "a form equal to the header's own text stays off the row")
 
         let noEntries = AlternateForms([], shownAs: "发", target: .simplified)
         expect(noEntries.values.isEmpty && noEntries.shared == nil,
@@ -361,10 +460,22 @@ struct SegmenterTest {
             expect(fa.shared == nil && fa.isPerReading
                    && Set(fa.values) == Set(["發", "髮"]),
                    "发 -> 發/髮 on their own rows (got \(fa.values))")
+            expect(fa.showsOnRow("發") && fa.showsOnRow("髮")
+                   && !fa.showsOnRow("发"),
+                   "发's rows carry 發/髮 and never repeat the header text")
+
+            // The row that cannot show its traditional spelling anywhere else:
+            // 恒's "variant of" entry is 恒 in both scripts while the header's
+            // corner carries 恆, so its row is the only place 恒 can appear.
+            let heng = AlternateForms(database.entries(matching: "恒"),
+                                      shownAs: "恒", target: .simplified)
+            expect(heng.shared == "恆" && !heng.isPerReading
+                   && !heng.showsOnRow("恆") && heng.showsOnRow("恒"),
+                   "恒 -> 恆 at the corner, 恒 on the variant entry's own row (got \(heng.values))")
 
             let zhong = AlternateForms(database.entries(matching: "中"),
                                        shownAs: "中", target: .simplified)
-            expect(zhong.values.isEmpty,
+            expect(zhong.values.isEmpty && !zhong.showsOnRow("中"),
                    "中 -> its entries are spelled simplified already (got \(zhong.values))")
 
             let traditionalInput = AlternateForms(

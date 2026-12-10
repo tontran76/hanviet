@@ -210,9 +210,10 @@ glyph shape, so the script is derived from the *text*, at two levels:
   fallback for boxes that name no script.
 * **Box level** — `LookupSession.build` derives the same way per word card and
   per character (`LookupWord.script` / `WordCharacter.script`), so each box on
-  the results screen renders in its own script: its headword, its frequent
-  words, and which spelling `AlternateForms` treats as the alternate
-  (学习 → 學習, 學習 → 学习). A **简/繁 pill** (`ScriptPill`) next to each
+  the results screen renders in its own script: its headword and which spelling
+  `AlternateForms` treats as the alternate (学习 → 學習, 學習 → 学习). Its
+  frequent words follow the *character's* decisive script, or Simplified when
+  it names none — see 3.9. A **简/繁 pill** (`ScriptPill`) next to each
   header — and on each word card — names that script whenever the item's own
   text is decisive for one; script-neutral items show no pill rather than
   claiming a script they don't assert.
@@ -472,10 +473,13 @@ CDN chain) in `hanviet/LookupResultView.swift`:
   the session's target: in simplified mode the traditional forms are the
   alternates (学习 → 學習, 学 → 學), in traditional mode the simplified ones
   are (學習 → 学习). The one form the entries agree on is shown once, at the
-  header's trailing corner, and no reading row repeats it; forms that differ
-  per reading (发 → 發 in its fa1 row, 髮 in its fa4 row) stay on those rows,
-  pushed to the box's trailing edge; a spelling the header already shows
-  (中 → 中) is shown nowhere.
+  header's trailing corner; forms that differ per reading (发 → 發 in its fa1
+  row, 髮 in its fa4 row) stay on those rows, pushed to the box's trailing
+  edge, and so does an entry spelled differently from the form at the corner
+  (恒: the corner carries 恆, and the "variant of 恆|恒" entry — spelled 恒 in
+  both scripts — carries 恒 on its own row), which is how a simplified box
+  can show every definition's traditional spelling. A spelling the header
+  already shows with nothing at the corner (中 → 中) is shown nowhere.
 * Tapping a glyph presents **one shared popup** (`LookupResultView` owns
   the single `animatedCharacter` selection): a bottom sheet with a `.medium`
   detent that mounts one web view — a large square replaying the strokes on
@@ -587,6 +591,13 @@ Thiều Chửu, CC-CEDICT.
   resolved on `WordCharacter.phrases`, so expanding is pure view state and
   never blocks; tapping the box's animation square still drives the stroke
   animation, and tapping anywhere else in the box toggles the list.
+* The list's main spelling follows the *character's* own script
+  (`PhraseWord.script`): 說 → 說話 as the headword with 说话 at the corner. A
+  character written the same in both scripts (狗, 中) names no script, so its
+  list reads in Simplified with the Traditional spelling as the alternate —
+  狗's 猎狗 leads and 獵狗 rides the corner — rather than inheriting the
+  session's fallback, which would show the traditional list unannounced (the
+  box carries no 简/繁 pill to explain it).
 
 ### 3.10 Settings screen (about, licenses, diagnostics) and the history sheet
 
@@ -619,17 +630,26 @@ the icon would sit next to the caret competing with it, and the keyboard covers
 the list anyway. Both states keep the same row height, so showing or hiding the
 icon never resizes the box (and therefore never resizes the canvas).
 
-The store is unchanged: the last 50 successful dictionary lookups, newest first
+The store keeps the last 50 successful dictionary lookups, newest first
 (`LookupHistoryStore` in `hanviet/LookupHistory.swift`). One entry is one tap of
-the Look up button that produced a results screen: the text, the script it was
-rendered in and the date (`HistoryEntry`). Storage is JSON in UserDefaults
+the Look up button that produced a results screen: the text, its pinyin and
+Hán-Việt readings, the script it was rendered in and the date (`HistoryEntry`).
+The readings come from the session the lookup already built —
+`LookupSession.readings` (`LookupReadings`), one card's first entry that has a
+reading, joined into one phrase ("xué xí · học tập"; a headword CVDICT has no
+Hán-Việt reading for shows the pinyin alone, e.g. 学生 → "xué sheng") — so
+recording costs no second dictionary pass. The history row shows them under the
+text; a lookup stored by a build that predates them decodes with no readings
+(the two keys are optional in `HistoryEntry.init(from:)`, so the older history
+is not thrown away) and simply shows one line. Storage is JSON in UserDefaults
 (`lookupHistory.v1`) — 50 short entries are a few KB, so there is nothing to
 gain from SQLite; corrupt data decodes to an empty history. Re-looking up the
 same text in the same script moves the existing entry to the front instead of
-stacking a duplicate. Tapping a row restores the text, re-applies the recorded
-script as the sticky fallback (`RecognitionModel.restoreScript`, so
-script-neutral text re-looks-up the same way), dismisses the sheet and re-runs
-the lookup; Clear History asks for confirmation first.
+stacking a duplicate, refreshing its readings. Tapping a row restores the text,
+re-applies the recorded script as the sticky fallback
+(`RecognitionModel.restoreScript`, so script-neutral text re-looks-up the same
+way), dismisses the sheet and re-runs the lookup; Clear History asks for
+confirmation first.
 
 The store is pure Foundation (no UI types) and host-tested by
 `scripts/lookup_history_test.sh`, which compiles `Segmenter.swift`,
@@ -1014,11 +1034,14 @@ wins; neutral/mixed/empty keeps the sticky fallback).
 `scripts/lookup_history_test.sh` compiles the production `Segmenter.swift`,
 `ScriptDetector.swift` and `LookupHistory.swift` unchanged and pins the
 lookup history behind the history sheet (section 3.10): newest-first order,
-the move-to-front dedup of the same (text, script) pair, the 50-entry cap
-with the newest surviving, clear, the UserDefaults round trip (texts, ids
-and sub-second dates — the store encodes dates as seconds-since-reference
-doubles, since ISO-8601 would truncate) and the corrupt-data fallback to an
-empty history.
+the pinyin + Hán-Việt readings recorded with each lookup (both halves, pinyin
+only, and none at all), the move-to-front dedup of the same (text, script)
+pair and its readings refresh, the 50-entry cap with the newest surviving,
+clear, the UserDefaults round trip (texts, readings, ids and sub-second dates
+— the store encodes dates as seconds-since-reference doubles, since ISO-8601
+would truncate), storage written before the readings existed (which decodes
+with empty readings rather than as corrupt data) and the corrupt-data fallback
+to an empty history.
 
 `scripts/licenses_test.sh` compiles `tests/licenses_test.swift` (Foundation
 only) and checks the licenses screen against its folder (section 3.10.1): it
@@ -1045,9 +1068,14 @@ the precomputed Hán-Việt readings
 (tone-differentiated readings, the all-or-nothing word join, the
 syllable-count refusal), the frequent-word lists (`phrases(for:)` order
 and limit, every listed word resolving, the same list riding on
-`WordCharacter.phrases`) and the other-script layout rule
+`WordCharacter.phrases`, and each word's own script — 学's Simplified, a
+traditional-only 說's Traditional, and a script-neutral 狗/中's Simplified
+even inside a traditional session), the session's own readings (`LookupReadings`: 学习 →
+"xué xí · học tập", a two-card input read as one phrase, and a headword without
+a Hán-Việt reading keeping the pinyin alone) and the other-script layout rule
 (`AlternateForms`: in a simplified box 发's 發/髮 → per reading row and 学习's
-學習 → the header's corner; in a traditional box 學習 → 学习 at the corner,
+學習 → the header's corner; 恒 → 恆 at the corner while its "variant of" entry
+carries its own 恒 on that row; in a traditional box 學習 → 学习 at the corner,
 with a form the header already shows shown nowhere — against synthetic
 entries and against real ones), plus the per-box script derivation (学發 → two
 cards carrying `.simplified` and `.traditional`, neutral 中 falling back to

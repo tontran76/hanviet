@@ -362,8 +362,13 @@ final class RecognitionModel: ObservableObject {
                     self.status = previousStatus
                     self.lookupSession = session
                     // A lookup that produced a results screen is what the
-                    // history sheet lists (newest first, capped).
-                    self.history.record(text: text, script: target)
+                    // history sheet lists (newest first, capped). Its
+                    // readings ride along, so the sheet shows the
+                    // pronunciation without a second dictionary pass.
+                    self.history.record(text: text,
+                                        script: target,
+                                        pinyin: session.readings.pinyin,
+                                        hanviet: session.readings.hanviet)
                 }
             }
         }
@@ -951,11 +956,15 @@ final class RecognitionModel: ObservableObject {
     static let traditionalLookupTestArgument = "-HCCRTraditionalLookupTest"
 
     /// Traditional-target counterpart of `runAutomatedLookupTest`: looks up a
-    /// traditional word, a single character and a character the entries spell
-    /// several ways — the traditional-target results layouts (the traditional
-    /// spelling is the headword, the simplified one the alternate; the script
-    /// follows from the typed text, no mode to select). Combine with
-    /// `-HCCRStrokeTest` to focus the first character box. Use with:
+    /// traditional word, a single character, a character the entries spell
+    /// several ways and a character written the same in both scripts — the
+    /// traditional-target results layouts (the traditional spelling is the
+    /// headword, the simplified one the alternate; the script follows from the
+    /// typed text, no mode to select). The last one, 一, falls back to
+    /// traditional as its box's script but its frequent words still read in
+    /// Simplified (一样 with 一樣 at the corner) — see `PhraseWord.script`.
+    /// Combine with `-HCCRStrokeTest` to focus the first character box. Use
+    /// with:
     ///   xcrun simctl launch booted com.tontran76.hanviet -HCCRTraditionalLookupTest
     /// and scrape the console for "[HCCR-LOOKUP]". Each phase stays on screen
     /// for 8 s, in that order, for scripted screenshots.
@@ -966,7 +975,7 @@ final class RecognitionModel: ObservableObject {
             for _ in 0..<50 where lookupSession == nil {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
-            for text in ["學", "發"] {
+            for text in ["學", "發", "一"] {
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
                 showLookupResult(of: text)
             }
@@ -1153,8 +1162,13 @@ struct ContentView: View {
                 // box instead, to check the icon hides while typing.
                 runDebugHook {
                     model.history.clear()
-                    model.history.record(text: "学习", script: .simplified)
-                    model.history.record(text: "學生", script: .traditional)
+                    // The two readings cases the row renders: pinyin + Hán-Việt
+                    // (学习) and pinyin only, an entry CVDICT has no complete
+                    // reading for (學生 → xué sheng).
+                    model.history.record(text: "学习", script: .simplified,
+                                         pinyin: "xué xí", hanviet: "học tập")
+                    model.history.record(text: "學生", script: .traditional,
+                                         pinyin: "xué sheng")
                     NSLog("[HCCR-HISTORY] entries=%d focused=%@",
                           model.history.entries.count,
                           textFocused ? "yes" : "no")

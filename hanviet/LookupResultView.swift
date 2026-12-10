@@ -19,9 +19,11 @@
 //      simplified box shows the traditional forms as alternates (学习 →
 //      學習), a traditional box the simplified ones (學習 → 学习). The
 //      single form the entries agree on rides the header's trailing
-//      corner and never repeats itself on a row, while forms that differ per
-//      reading (发 → 發 in its fa1 row, 髮 in its fa4 row) stay on those
-//      rows, pushed to the box's trailing edge. A 简/繁 pill next to the
+//      corner, while forms that differ per reading (发 → 發 in its fa1 row,
+//      髮 in its fa4 row) stay on those rows, pushed to the box's trailing
+//      edge — as does an entry spelled differently from the form at the
+//      corner (恒: the header shows 恆, and its "variant of" entry, spelled
+//      恒 in both scripts, keeps 恒 on its own row). A 简/繁 pill next to the
 //      header names the box's script whenever its text is decisive for one,
 //      and each card in the top row carries the same pill — which is what
 //      makes a mixed input (学發) legible: every card and box labels itself.
@@ -353,8 +355,9 @@ private struct HanBox: View {
 
     var body: some View {
         // The entries' spellings in the other script, resolved once: the
-        // header's trailing corner shows the one form they agree on, and the
-        // reading rows take over when they disagree (see `AlternateForms`).
+        // header's trailing corner shows the one form they agree on, and a
+        // reading row carries its own entry's form whenever that form is not
+        // the one up there (see `AlternateForms.showsOnRow`).
         let forms = AlternateForms(entries, shownAs: text, target: script)
         VStack(alignment: .leading, spacing: 8) {
             header(sharing: forms.shared)
@@ -369,10 +372,7 @@ private struct HanBox: View {
             // tappable glyph, which owns its own tap, so the two gestures
             // can never fight over one touch.
             VStack(alignment: .leading, spacing: 8) {
-                ReadingRows(entries: entries,
-                            shownAs: text,
-                            showsAlternate: forms.isPerReading,
-                            script: script)
+                ReadingRows(entries: entries, forms: forms, script: script)
                 if !phrases.isEmpty {
                     phraseList
                 }
@@ -396,12 +396,12 @@ private struct HanBox: View {
     /// script, when its entries have one.
     @ViewBuilder private func header(sharing alternate: String?) -> some View {
         if let character = animatableCharacter, characterID != nil {
-            headerLine(alignment: .center, sharing: alternate) {
+            headerLine(alignment: .center, sharing: alternate, script: script) {
                 headerGlyph(character)
                 ScriptPill(script: script, text: text)
             }
         } else {
-            headerLine(sharing: alternate) {
+            headerLine(sharing: alternate, script: script) {
                 Text(text)
                     .font(.title.weight(.semibold))
                 ScriptPill(script: script, text: text)
@@ -413,10 +413,13 @@ private struct HanBox: View {
     /// a single spelling in the other script, that spelling pushed to the
     /// trailing corner. It keeps the header's size (dense traditional strokes
     /// need the room) but stays secondary: the corner is the headword's
-    /// counterpart, not a second headword.
+    /// counterpart, not a second headword. `script` is the line's own main
+    /// script — the box's for the header, the word's for a frequent-word row —
+    /// so the corner's accessibility label names the right other script.
     private func headerLine<Content: View>(
         alignment: VerticalAlignment = .firstTextBaseline,
         sharing alternate: String?,
+        script: ChineseScript,
         @ViewBuilder content: () -> Content
     ) -> some View {
         HStack(alignment: alignment, spacing: 8) {
@@ -428,14 +431,10 @@ private struct HanBox: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                    .accessibilityLabel("\(alternateName) form \(alternate)")
+                    .accessibilityLabel(
+                        "\(alternateScriptName(script)) form \(alternate)")
             }
         }
-    }
-
-    /// What the box calls the other script, for accessibility labels.
-    private var alternateName: String {
-        script == .traditional ? "Simplified" : "Traditional"
     }
 
     /// The header's tappable square glyph for a single Han character: the
@@ -495,18 +494,20 @@ private struct HanBox: View {
 
     /// One frequent word: a mini meanings box, laid out by exactly the rules
     /// the box around it follows — the word's own entries decide where its
-    /// other-script spelling goes.
+    /// other-script spelling goes. It renders in `phrase.script`, which is the
+    /// owning character's own script when that names one and Simplified for a
+    /// character written the same in both scripts (狗's 猎狗 leads, 獵狗 rides
+    /// the corner) — the box's fallback script never leaks into the list.
     private func phraseRow(_ phrase: PhraseWord) -> some View {
-        let forms = AlternateForms(phrase.entries, shownAs: phrase.text, target: script)
+        let forms = AlternateForms(phrase.entries, shownAs: phrase.text,
+                                   target: phrase.script)
         return VStack(alignment: .leading, spacing: 4) {
-            headerLine(sharing: forms.shared) {
+            headerLine(sharing: forms.shared, script: phrase.script) {
                 Text(phrase.text)
                     .font(.title)
             }
-            ReadingRows(entries: phrase.entries,
-                        shownAs: phrase.text,
-                        showsAlternate: forms.isPerReading,
-                        script: script)
+            ReadingRows(entries: phrase.entries, forms: forms,
+                        script: phrase.script)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -519,21 +520,18 @@ private struct HanBox: View {
 
 /// The reading rows shared by meanings boxes and frequent-word rows: one row
 /// per pronunciation — the pinyin and the Hán-Việt reading over the
-/// definition — plus, when the box's entries disagree about it (发: 發 in its
-/// fa1 row, 髮 in its fa4 row), that entry's own headword in the other
-/// script, pushed to the box's trailing edge. A note stands in when nothing
-/// matched.
+/// definition — plus that entry's own headword in the other script, pushed to
+/// the box's trailing edge whenever it is not the form the header already
+/// carries: the entries disagree about it (发: 發 in its fa1 row, 髮 in its
+/// fa4 row), or this entry alone is spelled differently (恒: 恆 at the header's
+/// corner, 恒 on its "variant of" entry's row). `AlternateForms.showsOnRow`
+/// decides. A note stands in when nothing matched.
 private struct ReadingRows: View {
     let entries: [DictEntry]
-    /// The spelling the box's header already shows (the looked-up text): a
-    /// row never repeats it, and it is what `AlternateForms` measures the
-    /// entries against.
-    let shownAs: String
-    /// `AlternateForms.isPerReading` — the entries disagree on their spelling
-    /// in the other script, so each row carries its own form at the box's
-    /// trailing edge. When they agree, the box shows that one form in its
-    /// header instead and the rows leave it out.
-    var showsAlternate = false
+    /// The box's other-script spellings, resolved once by the box that owns
+    /// these rows (`AlternateForms`) — what the header shows, and which rows
+    /// carry their own form.
+    let forms: AlternateForms
     /// The script this row's box is rendered in — the row's extra headword is
     /// the entry's spelling in the *other* script.
     var script: ChineseScript = .simplified
@@ -542,11 +540,6 @@ private struct ReadingRows: View {
     /// box, simplified in a traditional one).
     private func alternate(for entry: DictEntry) -> String {
         script == .traditional ? entry.simplified : entry.traditional
-    }
-
-    /// What the row calls the other script, for accessibility labels.
-    private var alternateName: String {
-        script == .traditional ? "Simplified" : "Traditional"
     }
 
     var body: some View {
@@ -573,20 +566,24 @@ private struct ReadingRows: View {
                                 .font(.body)
                                 .foregroundStyle(.secondary)
                         }
-                        // The entry's own spelling in the other script, when
-                        // the forms differ per reading — its only unambiguous
-                        // home (發 vs 髮 for 发), pushed to the box's
-                        // trailing edge so the pinyin column stays flush
-                        // left down the box. At the header's size, not the
-                        // row's body size: dense traditional strokes need
-                        // the room to stay comfortable.
-                        if showsAlternate,
-                           !alternate(for: entry).isEmpty,
-                           alternate(for: entry) != shownAs {
+                        // The entry's own spelling in the other script,
+                        // whenever it is not the form the header already
+                        // carries — its only unambiguous home (發 vs 髮 for
+                        // 发, 恒 for 恒's "variant of" entry against the
+                        // header's 恆), pushed to the box's trailing edge so
+                        // the pinyin column stays flush left down the box. At
+                        // the header's size, not the row's body size: dense
+                        // traditional strokes need the room to stay
+                        // comfortable — and secondary, exactly like the
+                        // header's corner: an alternate spelling, not a
+                        // second headword.
+                        if forms.showsOnRow(alternate(for: entry)) {
                             Spacer(minLength: 8)
                             Text(alternate(for: entry))
                                 .font(.title.weight(.semibold))
-                                .accessibilityLabel("\(alternateName) form \(alternate(for: entry))")
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(
+                                    "\(alternateScriptName(script)) form \(alternate(for: entry))")
                         }
                     }
                     Text(entry.definition)
@@ -598,6 +595,14 @@ private struct ReadingRows: View {
             }
         }
     }
+}
+
+/// What the other script is called in accessibility labels. The name is
+/// relative to the line's own main script (a simplified line calls 獵狗 its
+/// "Traditional form"), so a frequent-word row keeps the right label even when
+/// it renders in a script other than its box's — see `PhraseWord.script`.
+private func alternateScriptName(_ script: ChineseScript) -> String {
+    script == .traditional ? "Simplified" : "Traditional"
 }
 
 /// The radical line — plus, in the stroke-order sheet, the character's part

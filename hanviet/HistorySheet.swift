@@ -97,11 +97,25 @@ struct HistorySheet: View {
         }
     }
 
+    /// One row: the looked-up text with its readings underneath ("xué xí ·
+    /// học tập") on the left, the script and the age on the right. The
+    /// readings are what the lookup resolved when it ran (`LookupReadings`),
+    /// so a row you no longer remember reading is recognisable at a glance —
+    /// and a lookup stored before readings existed simply shows none.
     private func row(_ entry: HistoryEntry) -> some View {
-        HStack {
-            Text(entry.text)
-                .font(.title3.weight(.semibold))
-                .lineLimit(1)
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.text)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(1)
+                if !entry.readings.isEmpty {
+                    Text(entry.readings)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
             Spacer(minLength: 12)
             VStack(alignment: .trailing, spacing: 2) {
                 Text(entry.script.label)
@@ -114,8 +128,16 @@ struct HistorySheet: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "\(entry.text), \(entry.script.label), "
-            + entry.date.formatted(.relative(presentation: .named)))
+        .accessibilityLabel(Self.label(entry))
+    }
+
+    /// "学习, xué xí · học tập, Simplified, 2 minutes ago" — the readings only
+    /// when the entry has them, so the label always matches the row.
+    private static func label(_ entry: HistoryEntry) -> String {
+        var values = [entry.text]
+        if !entry.readings.isEmpty { values.append(entry.readings) }
+        values.append(entry.script.label)
+        values.append(entry.date.formatted(.relative(presentation: .named)))
+        return values.joined(separator: ", ")
     }
 }
