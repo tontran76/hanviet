@@ -20,11 +20,11 @@ DATA
     MIT — hanviet-wordlist-MIT.txt
     The Hán-Việt reading column, merged into dictionary.db.
 
-  BCC word frequency list
-    https://bcc.blcu.edu.cn/ (Beijing Language and Culture University)
-    No license declared — BCC-WORD-FREQ-ATTRIBUTION.txt
+  jieba — Chinese word segmentation dictionary (word frequencies)
+    https://github.com/fxsjy/jieba (Sun Junyi)
+    MIT — JIEBA-MIT.txt
     The `freq` ranking column and the per-character frequent-word lists
-    (top 50) in dictionary.db.
+    (top 50) in dictionary.db, from jieba's dict.txt (349,046 entries).
 
   hanzi-writer-data 2.0.0
     https://github.com/chanind/hanzi-writer-data (David Chanin);

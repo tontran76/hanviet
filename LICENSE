@@ -33,8 +33,8 @@ Settings → Licenses; the packages' own repositories carry the rest:
   The generated `hanviet/Dictionary/dictionary.db` is a derivative and stays
   under CC BY-SA 4.0.
 * hanviet-pinyin-wordlist (Hán-Việt readings) — MIT.
-* BCC word frequency list — no license declared; attribution shipped, check the
-  BLCU terms before commercial redistribution.
+* jieba dictionary word frequencies (https://github.com/fxsjy/jieba) — MIT,
+  © 2013 Sun Junyi.
 * hanzi-writer-data (stroke outlines/order) — Arphic Public License.
 * Unihan (Unicode Han Database) — Unicode License v3.
 * BabelStone IDS.TXT (character parts) — free for personal and commercial use,

@@ -110,7 +110,7 @@ nonisolated struct DictionaryDatabase: Sendable {
     /// what makes it list every variant.
     ///
     /// Ordering: an exact key hit first (typing "xuexi" puts 学习 above
-    /// 学习班; a toned query puts the exactly-toned reading first), then corpus
+    /// 学习班; a toned query puts the exactly-toned reading first), then word
     /// frequency, then the shorter spelling, then id — the sheet is a picker, so
     /// the headwords someone is likely to want come first. Candidates are
     /// deduplicated by spelling (中 read "trung" and "trúng" is one choice to

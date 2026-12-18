@@ -18,7 +18,7 @@
 #
 #   CVDICT.u8      headwords, definitions        CVDICT_DIR (--dir) / CVDICT_URL
 #   hanviet.csv    Hán-Việt readings             HANVIET_CSV / HANVIET_URL
-#   word-freq.txt  frequent multi-char words     WORD_FREQ_FILE / WORD_FREQ_URL
+#   dict.txt       word frequencies (jieba)      WORD_FREQ_FILE / WORD_FREQ_URL
 #
 # Downloads are cached in the gitignored third_party/. Requires python3
 # (macOS ships one); the generator lives in this repo: scripts/gen_sqlite.py.
@@ -28,13 +28,13 @@ cd "$(dirname "$0")/.."
 DB="hanviet/Dictionary/dictionary.db"
 CVDICT_CACHE="third_party/CVDICT"
 HANVIET_CACHE="third_party/hanviet-wordlist"
-FREQ_CACHE="third_party/bcc-word-freq"
+FREQ_CACHE="third_party/jieba-dict"
 U8_NAME="CVDICT.u8"
 CSV_NAME="hanviet.csv"
-FREQ_NAME="multi_domain_total_word_freq.txt"
+FREQ_NAME="dict.txt"
 U8_URL="${CVDICT_URL:-https://raw.githubusercontent.com/ph0ngp/CVDICT/main/CVDICT.u8}"
 CSV_URL="${HANVIET_URL:-https://raw.githubusercontent.com/ph0ngp/hanviet-pinyin-wordlist/main/hanviet.csv}"
-FREQ_URL="${WORD_FREQ_URL:-https://bcc.blcu.edu.cn/api/datasets/multi_domain_total_word_freq.txt/download}"
+FREQ_URL="${WORD_FREQ_URL:-https://raw.githubusercontent.com/fxsjy/jieba/master/jieba/dict.txt}"
 
 UPDATE=0
 DIR="${CVDICT_DIR:-}"
@@ -93,7 +93,7 @@ else
   echo "source: $CSV"
 fi
 
-# --- 3. Frequent words: BCC/BLCU multi-domain list --------------------------
+# --- 3. Word frequencies: jieba dict.txt (MIT) ------------------------------
 if [[ -n "${WORD_FREQ_FILE:-}" ]]; then
   FREQ="$WORD_FREQ_FILE"
   if [[ ! -f "$FREQ" ]]; then

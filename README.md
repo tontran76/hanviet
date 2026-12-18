@@ -144,7 +144,7 @@ cross-referenced in the results.
 
 | Asset | Size | Contents | Source | License |
 |---|---|---|---|---|
-| `hanviet/Dictionary/dictionary.db` | 25 MB | 122,596 entries: headwords, definitions, pinyin, Hán-Việt readings, frequent compounds, word-frequency rank | CVDICT + hanviet-pinyin-wordlist + BCC word frequency | CC BY-SA 4.0 (CVDICT), MIT (wordlist), no license declared (BCC) |
+| `hanviet/Dictionary/dictionary.db` | 25 MB | 122,596 entries: headwords, definitions, pinyin, Hán-Việt readings, frequent compounds, word-frequency rank | CVDICT + hanviet-pinyin-wordlist + jieba word frequencies | CC BY-SA 4.0 (CVDICT), MIT (wordlist), MIT (jieba) |
 | `hanviet/CharacterData/character_data.db` | 1.1 MB | 14,665 characters: radical, stroke counts, parts, readings | Unihan 18.0.0 + BabelStone IDS.TXT | Unicode License v3, BabelStone free use |
 | `hanviet/StrokeData/stroke_data.db` | 37 MB | 9,510 characters: stroke outlines, medians and order | hanzi-writer-data 2.0.0 (Make Me a Hanzi) | Arphic Public License |
 | `hanviet/Model/` | 14 MB | `model.ncnn.param` / `model.ncnn.bin` (INT8) + `charset.json` — 9,574 classes | Trained for this app on the Handwritten (HCCR) pipeline | Apache 2.0 (pipeline) |
@@ -236,8 +236,7 @@ it in `hanviet/Licenses/`). In short:
   Vietnamese glosses are machine-translated from CC-CEDICT, so some
   translations may be inaccurate; the share-alike term follows the dictionary
   data.
-- **hanviet-pinyin-wordlist** — MIT. **BCC word frequency list** — no license
-  declared (attributed).
+- **hanviet-pinyin-wordlist** — MIT. **jieba** (word frequencies) — MIT.
 - **hanzi-writer-data 2.0.0** / Make Me a Hanzi (stroke outlines and order) —
   Arphic Public License.
 - **Unihan 18.0.0** — Unicode License v3. **BabelStone IDS.TXT** — free for
@@ -250,5 +249,5 @@ it in `hanviet/Licenses/`). In short:
 
 Thanks to Phong Phan (CVDICT, hanviet-pinyin-wordlist), David Chanin (Hanzi
 Writer, hanzi-writer-data, Make Me a Hanzi), Andrew West (BabelStone IDS), the
-Unicode Consortium, Beijing Language and Culture University (BCC word
-frequency), Tencent (ncnn) and Ismantic (Handwritten).
+Unicode Consortium, Sun Junyi (jieba), Tencent (ncnn) and Ismantic
+(Handwritten).

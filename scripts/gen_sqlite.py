@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Consolidate CVDICT.u8, hanviet.csv and the BCC word-frequency list into the
+"""Consolidate CVDICT.u8, hanviet.csv and jieba's word frequencies into the
 single SQLite database bundled with hanviet.
 
 Driven by scripts/fetch_dictionary.sh:
@@ -13,9 +13,9 @@ Inputs
                    The hanviet cell is a Python list literal ("['trung']",
                    "['phật', 'phất']", [] = no reading); a pinyin of "*" means
                    "this character always reads this way".
-    word-freq.txt  BCC/BLCU multi-domain corpus, `token,count`, one simplified
-                   word per line, most frequent first:
-                   https://bcc.blcu.edu.cn/api/datasets/multi_domain_total_word_freq.txt/download
+    dict.txt       jieba's dictionary (MIT), `word freq pos`, one word per
+                   line, space separated:
+                   https://github.com/fxsjy/jieba/blob/master/jieba/dict.txt
 
 Output — ONE table, one row per CVDICT entry, so the app never performs a
 second lookup:
@@ -42,9 +42,9 @@ second lookup:
                                     -- space-free ("hoctap", "trungquoc"), one
                                     -- (first) reading per character; '' when
                                     -- the entry has no readings at all
-        freq        INTEGER NOT NULL -- corpus frequency of the headword (BCC
-                                    -- multi-domain list), 0 when it is not in
-                                    -- it; ranks pinyin/Hán-Việt candidates
+        freq        INTEGER NOT NULL -- frequency of the headword in jieba's
+                                    -- dictionary (dict.txt), 0 when it is not
+                                    -- in it; ranks pinyin/Hán-Việt candidates
     );
 
 Hán-Việt joining mirrors DictionaryDatabase's old runtime behaviour
@@ -78,11 +78,12 @@ from heapq import heappush, heappushpop
 
 SEP = "\x1f"                 # unit separator: joins list fields inside a cell
 PHRASES_PER_CHAR = 50        # words kept per character for the UI's top list.
-                             # Baked in at build time on purpose: the BCC corpus
-                             # is not bundled (5.5 MB) and a runtime scan would
-                             # run per character on every lookup. The whole
-                             # list costs each character row ~200-260 chars,
-                             # i.e. under 1 MB of database for the entire file.
+                             # Baked in at build time on purpose: the frequency
+                             # list is not bundled (5.1 MB) and a runtime scan
+                             # would run per character on every lookup. The
+                             # whole list costs each character row ~200-260
+                             # chars, i.e. under 1 MB of database for the
+                             # entire file.
 MIN_WORD_LENGTH = 2          # phrase lists are multi-character words only
 
 # CJK ideographs, matching Segmenter.isHan in the app — the only headword
@@ -283,21 +284,25 @@ def hanviet_of(traditional: str, pinyin: str, readings) -> str:
 
 
 def load_frequencies(path: str) -> dict:
-    """The `token,count` corpus list -> {token: count}, in file order (most
-    frequent first). Feeds both the per-character phrase lists and the `freq`
-    column that ranks pinyin / Hán-Việt candidates."""
+    """jieba's dict.txt -> {word: frequency}. Each line is `word freq pos`,
+    space separated, one word per line (349,046 lines, no header). The count
+    feeds both the per-character phrase lists and the `freq` column that
+    ranks pinyin / Hán-Việt candidates.
+
+    The POS column is ignored, and so are jieba's non-Chinese entries (AT&T,
+    c#, B超): load_phrases only keeps multi-character simplified words that
+    are CVDICT headwords, and a `freq` nobody looks up is just an unused
+    integer. Words never contain a space, so the three fields split cleanly
+    from the right."""
     frequencies = {}
     with open(path, "r", encoding="utf-8") as handle:
-        next(handle, None)                       # header: token,count
         for line in handle:
-            line = line.rstrip("\n").rstrip("\r")
-            if not line:
+            parts = line.rstrip("\n").rstrip("\r").rsplit(" ", 2)
+            if len(parts) != 3:
                 continue
-            comma = line.rfind(",")
-            if comma <= 0:
-                continue
+            word, count, _pos = parts
             try:
-                frequencies[line[:comma]] = int(line[comma + 1:])
+                frequencies[word] = int(count)
             except ValueError:
                 continue
     return frequencies
@@ -444,7 +449,7 @@ def generate(u8_path: str, csv_path: str, freq_path: str, out_db: str) -> None:
     print(f"  phrases: {placements} word placements, {len(phrases)} characters, "
           f"{with_phrases} character rows.")
     print(f"  search keys: {len(rows)} pinyin keys, {with_hanviet_keys} Hán-Việt "
-          f"keys, {with_freq} rows with a corpus frequency.")
+          f"keys, {with_freq} rows with a word frequency.")
     print(f"database saved as: '{out_db}' "
           f"({os.path.getsize(out_db) / 1_048_576:.1f} MB).")
 
@@ -452,5 +457,5 @@ def generate(u8_path: str, csv_path: str, freq_path: str, out_db: str) -> None:
 if __name__ == "__main__":
     if len(sys.argv) != 5:
         sys.exit(f"usage: {os.path.basename(sys.argv[0])} "
-                 f"<CVDICT.u8> <hanviet.csv> <word-freq.txt> <output.db>")
+                 f"<CVDICT.u8> <hanviet.csv> <dict.txt> <output.db>")
     generate(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])
