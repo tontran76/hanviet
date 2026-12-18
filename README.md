@@ -58,6 +58,7 @@ in the bundled stroke database, its stroke data is fetched from jsDelivr's
 | `hanviet/` | SwiftUI app sources, the native engine, the bundled data and license texts |
 | `tests/` | Host-side test programs (Swift and C++) compiled directly by the test scripts |
 | `scripts/` | Data fetchers/generators (`fetch_*.sh`, `gen_*.py`) and the test runner |
+| `docs/` | Static App Store pages — `privacy.html` (Privacy Policy URL) and `support.html` (Support URL), served by GitHub Pages |
 | `third_party/` | Vendored binary dependencies — **gitignored**, fetched by script |
 
 Inside `hanviet/`:

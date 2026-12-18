@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support — Hán Việt</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0 auto; padding: 2.5rem 1.25rem 4rem; max-width: 42rem;
+         font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  h1 { font-size: 1.9rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; }
+  h3 { font-size: 1rem; margin: 1.25rem 0 .25rem; }
+  p, li { margin: .5rem 0; }
+  .meta { opacity: .65; font-size: .9rem; }
+  a { color: inherit; }
+  nav { font-size: .9rem; margin-bottom: 1.5rem; }
+  nav a { margin-right: 1rem; }
+</style>
+</head>
+<body>
+<nav><a href="./index.html">Hán Việt</a><a href="./privacy.html">Privacy Policy</a></nav>
+
+<h1>Support</h1>
+<p class="meta">Hán Việt (HanViet) for iPhone and iPad</p>
+
+<p>Hán Việt is an offline Chinese–Vietnamese dictionary. Draw a Chinese
+character with your finger, or type Pinyin or Hán-Việt, and you get the pinyin,
+the Hán-Việt reading, the Vietnamese definition, the character's radical and
+parts, its most frequent compounds, and an animated stroke-order diagram.</p>
+
+<h2>Contact</h2>
+<p>Email <a href="mailto:manhton.tran@gmail.com">manhton.tran@gmail.com</a>.
+Please include your device model, your iOS version and what you were doing when
+the problem happened, and I will get back to you as soon as I can.</p>
+
+<h2>Frequently asked questions</h2>
+
+<h3>Does Hán Việt work offline?</h3>
+<p>Yes. The dictionary, character data, stroke data and the handwriting model
+are all bundled inside the app. The only network access is for the stroke-order
+animation of a character that is not among the 9,510 bundled characters: the
+app fetches that one character's stroke outlines from the jsDelivr CDN. If you
+are offline, everything else keeps working and only that animation is
+unavailable. See the <a href="./privacy.html">privacy policy</a> for details.</p>
+
+<h3>How do I look up a character by handwriting?</h3>
+<p>Draw one Chinese character in the box. After a short pause (about 200 ms)
+the top candidates appear as cards; tap a card to add that character to the
+text box. If you picked the wrong one, tap a different card in the same row to
+swap it. You can also type or paste Han characters directly. Up to 8
+characters are looked up at once.</p>
+
+<h3>How do I look up by Pinyin or Hán-Việt?</h3>
+<p>Type the reading in the text box, for example <em>xuexi</em>,
+<em>xué xí</em>, <em>xue2 xi2</em> or <em>học tập</em>, <em>hải</em>. Tone marks
+route the query: typed tones are matched exactly, while an unaccented spelling
+lists the matching readings and puts the most common headword first. Pick the
+headword you want from the candidate sheet.</p>
+
+<h3>Why is there no stroke-order animation for some characters?</h3>
+<p>Stroke outlines and stroke order are bundled for 9,510 characters. For a
+character outside that set the app tries to download its stroke data from the
+CDN; if you are offline, the animation is simply unavailable.</p>
+
+<h3>How do I clear my lookup history?</h3>
+<p>The app saves your last 50 lookups on the device so you can reopen them
+later. Open the History sheet — the clock icon inside the text box — and tap
+<em>Clear History</em>. That cannot be undone.</p>
+
+<h3>A Vietnamese definition or a Hán-Việt reading looks wrong.</h3>
+<p>The Vietnamese glosses come from CVDICT, a machine-assisted translation of
+the CC-CEDICT dictionary, so some translations may be inaccurate; the Hán-Việt
+readings come from the open hanviet-pinyin-wordlist. This caveat is also
+repeated inside the app under <em>Settings → About</em>. If you find a
+particular error, an email with the word and the screen you were on is
+welcome.</p>
+
+<h3>Where does the data come from, and what are the licences?</h3>
+<p>In the app, open <em>Settings → Licenses and attribution</em>: every
+third-party data set and library is listed there with its full licence text
+(CVDICT under CC BY-SA 4.0, jieba and hanviet-pinyin-wordlist under MIT, Unihan
+under the Unicode License v3, hanzi-writer-data under the Arphic Public
+License, and more).</p>
+
+<h3>Does the app collect any data about me?</h3>
+<p>No. There are no accounts, no advertising, no analytics and no tracking.
+See the <a href="./privacy.html">privacy policy</a>.</p>
+
+<p class="meta"><a href="./privacy.html">Privacy Policy</a></p>
+</body>
+</html>
